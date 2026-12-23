@@ -1,4 +1,4 @@
-import { IMAGE_MODELS, VIDEO_MODELS, MESH_MODELS, TABLE, ASPECTS, MAX_REFS, LLMS, FREE_UNITS, PROVIDERS, estimate, kleinSize } from './models.js';
+import { IMAGE_MODELS, VIDEO_MODELS, MESH_MODELS, ASPECTS, MAX_REFS, LLMS, FREE_UNITS, PROVIDERS, estimate, kleinSize } from './models.js';
 import { MODE_INFO, GROUPS, multiItems, buildPrompt, buildSync, CAMERAS, EFFECTS, buildMotion } from './prompts.js';
 import { samples } from './samples.js';
 
@@ -304,7 +304,7 @@ function drawImagePanel() {
         (info.fields || [['materials', 'Vật liệu cụ thể', 'Ví dụ: sàn gỗ sồi xương cá, tường vữa vôi trắng ngà'], ['notes', 'Yêu cầu thêm', 'Ví dụ: thêm cây bàng Đài Loan bên trái, xe hơi màu trắng']]).map(([k, l, ph]) => field(l, text(k, ph)))),
       info.refs && roll(info.refTitle || 'Ảnh tham khảo phong cách', m.refs.length > 0 || !!info.refTitle, imageSlot('', m.refs, MAX_REFS - (info.slots?.length || 0), (l) => { m.refs = l; if (!m.dirty) m.prompt = buildPrompt(tab, m.opts, l.length, slots()); drawImagePanel(); }), h('p', { class: 'note' }, info.refNote || 'AI chỉ lấy vật liệu, màu và không khí từ các ảnh này.')),
       roll('Prompt', true, !info.noAI && h('button', { class: 'btn', disabled: !m.main && !m.refs.length, onclick: act('AI đang đọc ảnh…', async () => {
-        const o = Object.fromEntries(info.selects.map(([k, l, list]) => [k, list.find((x) => x[0] === m.opts[k])[2]]));
+        const o = Object.fromEntries(info.selects.map(([k, , list]) => [k, list.find((x) => x[0] === m.opts[k])[2]]));
         const r = await analyze({ target: tab, main: m.main?.id, refs: m.refs.map((x) => x.id), options: { ...o, materials: m.opts.materials }, notes: m.opts.notes });
         m.prompt = r.prompt_en; m.dirty = true; toast(r.summary_vi || 'Đã viết xong prompt.'); refreshMe(); if (S.tab === tab) drawImagePanel();
       }) }, 'AI đọc ảnh và viết prompt'), box, state),
@@ -317,7 +317,7 @@ function drawImagePanel() {
 }
 
 // ---------- Bảng thiết lập video ----------
-function videoModelFields(m, redraw, foot) {
+function videoModelFields(m, redraw) {
   const v = VIDEO_MODELS[m.model];
   if (v.price[m.resolution] === undefined) m.resolution = v.def;
   return [

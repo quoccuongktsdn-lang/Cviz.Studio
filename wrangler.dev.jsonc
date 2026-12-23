@@ -1,0 +1,19 @@
+{
+  // Cấu hình chạy trên máy. Không dùng file này để deploy.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cviz-render-local",
+  "main": "dev/local.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
+  // Dữ liệu và ảnh nằm trong thư mục .wrangler trên máy, tách biệt hoàn toàn với bản chạy thật.
+  "d1_databases": [{ "binding": "DB", "database_name": "cviz-render-local", "database_id": "local" }],
+  "kv_namespaces": [{ "binding": "FILES_KV", "id": "local" }],
+  // Model AI luôn chạy trên Cloudflare, nên cần đăng nhập và có trừ vào lượt miễn phí trong ngày.
+  "ai": { "binding": "AI", "remote": true },
+  "durable_objects": { "bindings": [{ "name": "RUNNER", "class_name": "Runner" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Runner"] }],
+  "vars": { "OWNER_EMAIL": "chu-app@local.test" }
+}

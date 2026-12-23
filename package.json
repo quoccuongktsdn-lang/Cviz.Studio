@@ -1,9 +1,10 @@
 {
-  "name": "cviz-render",
+  "name": "cviz-render-app",
   "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
+    "dev": "wrangler dev -c wrangler.dev.jsonc",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {

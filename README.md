@@ -1,14 +1,61 @@
 # Cviz Render
 
-App render kiến trúc bằng AI cho CvizStudio, chạy trên Cloudflare, không cần cài gì trên máy.
+App render kiến trúc bằng AI cho CvizStudio và team. Bản chạy thật: https://cviz-render-app.quoccuongktsdn.workers.dev
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/quoccuongktsdn-lang/Cviz.Studio)
+## Công nghệ
 
-## Đưa app lên web
+- **Máy chủ:** Cloudflare Workers, JavaScript thuần (ES modules), không có bước build.
+- **Lưu trữ:** D1 cho dự án, lịch sử, thành viên và ngân sách. KV cho ảnh, video và mô hình 3D.
+- **Chạy nền:** Durable Object `Runner` và cron mỗi 2 phút.
+- **Đăng nhập:** Cloudflare Access, app tự xác minh JWT rồi đối chiếu danh sách thành viên.
+- **Giao diện:** HTML, CSS, JavaScript thuần. mediabunny ghép video, model-viewer xem 3D.
+- **Model AI:** Workers AI (miễn phí), Hugging Face, Google, fal.ai. Khóa nhập trong app và được mã hóa AES-GCM trước khi lưu.
 
-1. Bấm nút ở trên và đăng nhập Cloudflare. Nhập `OWNER_EMAIL` là email chủ app, `MASTER_KEY` là một chuỗi ngẫu nhiên từ 30 ký tự.
-2. Triển khai xong, mở app trong **Workers & Pages**, vào thẻ **Access**, bấm **Protect this Worker behind Access**, chọn **All traffic**, chọn **Email domain** và nhập đuôi email của team, ví dụ `gmail.com`. Trước bước này app khóa hoàn toàn.
-3. Mở địa chỉ app, đăng nhập bằng email chủ app, vào **Model và khóa API** và bấm **Chạy thử mọi tính năng miễn phí**.
-4. Vào **Thành viên** để cấp quyền cho từng email trong team.
+## Cấu trúc
 
-Model và giá nằm trong `public/models.js`.
+```
+src/                 Máy chủ
+  index.js           API, gọi model, ngân sách, chạy nền
+  access.js          Xác minh đăng nhập Cloudflare Access
+  keys.js            Mã hóa và lưu khóa API
+  files.js           Kho file trên KV
+  prompts.js         Lệnh cho model đọc ảnh và viết kịch bản
+public/              Giao diện
+  app.js             Toàn bộ màn hình và thao tác
+  tools.js           Các chức năng bổ sung. Thêm chức năng ảnh mới ở đây
+  prompts.js         Các chức năng gốc, nhóm menu, cách ghép prompt
+  models.js          Danh sách model và đơn giá
+  merge.js pbr.js pano.js samples.js   Ghép video, map PBR, xem 360, ảnh mẫu
+dev/local.js         Chỉ dùng khi chạy trên máy
+wrangler.jsonc       Cấu hình bản chạy thật
+wrangler.dev.jsonc   Cấu hình chạy trên máy
+```
+
+## Chạy trên máy
+
+Cần Node.js 22 trở lên và tài khoản Cloudflare.
+
+```
+npm ci
+npx wrangler login
+npm run dev
+```
+
+Mở http://localhost:8787. Bản này tự đăng nhập với vai trò chủ app và dùng dữ liệu riêng trên máy. Model miễn phí vẫn chạy trên Cloudflare nên có trừ vào lượt trong ngày.
+
+## Deploy
+
+Đẩy lên nhánh `main` là Cloudflare tự deploy, khoảng 1 đến 2 phút:
+
+```
+git push origin main
+```
+
+Kho phải nối với Worker trong Workers Builds. Nên dùng cách này, vì `npm run deploy` từ máy có thể khiến bản chạy thật khác với GitHub.
+
+`OWNER_EMAIL` nằm trong bảng điều khiển Cloudflare, mục Settings của Worker, không nằm trong kho mã. `MASTER_KEY` không bắt buộc: thiếu thì app tự tạo. Đừng thêm hoặc đổi khi đã lưu khóa API, vì các khóa cũ sẽ không đọc được nữa.
+
+## Thêm người vào team
+
+1. Cloudflare Zero Trust, Access, mở ứng dụng của app và thêm đúng email người đó vào policy.
+2. Trong app, mở **Thành viên** và thêm cùng email.

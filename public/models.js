@@ -1,6 +1,6 @@
 // Danh mục model và đơn giá ước tính (USD). Dùng chung cho máy chủ và giao diện.
 // provider: cf = Cloudflare (miễn phí), hf = Hugging Face (miễn phí), local = chạy trên trình duyệt (miễn phí), fal = fal.ai (trả phí).
-// Khi fal.ai đổi giá hoặc có model mới, chỉ cần sửa file này rồi chạy lại bộ cài.
+// Khi fal.ai đổi giá hoặc có model mới, chỉ cần sửa file này rồi đẩy lên GitHub.
 
 // Model đọc ảnh, viết prompt và kịch bản
 export const LLMS = {
