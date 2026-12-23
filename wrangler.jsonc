@@ -18,6 +18,11 @@
   "durable_objects": { "bindings": [{ "name": "RUNNER", "class_name": "Runner" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Runner"] }],
   "compatibility_flags": ["nodejs_compat"],
+  // Nơi đăng nhập của Cloudflare Access và mã của app này. Không phải thông tin bí mật.
+  "vars": {
+    "TEAM_DOMAIN": "delicate-truth-45f8.cloudflareaccess.com",
+    "POLICY_AUD": "4222583b81cb2e80f6536c9b7f6992388183f1fe5449d2be052181f2e6e5628d"
+  },
   // Tự lưu kết quả về kho cả khi mọi người đã đóng trình duyệt.
   "triggers": { "crons": ["*/2 * * * *"] },
   "observability": { "enabled": true }

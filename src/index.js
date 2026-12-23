@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { IMAGE_MODELS, VIDEO_MODELS, ASPECTS, LLMS, FREE_UNITS, PROVIDERS, MAX_REFS, estimate, gptSize, kleinSize, ltxSize } from '../public/models.js';
+import { accessEmail } from './access.js';
 import { withFiles } from './files.js';
 import { getKey, saveKey, dropKey, listKeys } from './keys.js';
 import { analyzePrompt, motionPrompt, boardPrompt, parseJson } from './prompts.js';
@@ -37,13 +38,12 @@ const init = (env) => (ready ??= (async () => {
 // ---------- Ai được vào ----------
 const idCache = new Map();
 async function whoami(request, env, ctx) {
-  // ctx.access chỉ có khi Cloudflare Access đã xác thực email. Không có thì từ chối.
-  if (!ctx.access) throw new Fail(403, 'NO_ACCESS');
   const token = request.headers.get('cf-access-jwt-assertion');
   const hit = token && idCache.get(token);
   let email = hit && hit.until > now() ? hit.email : null;
   if (!email) {
-    email = norm((await ctx.access.getIdentity())?.email);
+    // Chỉ tin email do Cloudflare Access xác thực. Không có thì từ chối.
+    email = norm(ctx.access ? (await ctx.access.getIdentity())?.email : await accessEmail(token, env.TEAM_DOMAIN, env.POLICY_AUD));
     if (!email) throw new Fail(403, 'NO_ACCESS');
     if (idCache.size > 200) idCache.clear();
     if (token) idCache.set(token, { email, until: now() + 3e5 });
