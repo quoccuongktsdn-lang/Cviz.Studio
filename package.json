@@ -1,0 +1,22 @@
+{
+  "name": "cviz-render",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.100.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "OWNER_EMAIL": {
+        "description": "Email của chủ app. Người này vào được app đầu tiên và cấp quyền cho team."
+      },
+      "MASTER_KEY": {
+        "description": "Chuỗi dùng để mã hóa khóa API trả phí. Gõ ngẫu nhiên ít nhất 30 ký tự, không cần nhớ."
+      }
+    }
+  }
+}

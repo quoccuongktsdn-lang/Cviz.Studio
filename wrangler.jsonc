@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cviz-render",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  // Chạy ở địa chỉ miễn phí của Cloudflare trước. Muốn dùng render.cvizstudio.com thì thêm tên miền trong bảng điều khiển.
+  "workers_dev": true,
+  // Giữ nguyên biến nhập trong bảng điều khiển mỗi khi cập nhật.
+  "keep_vars": true,
+  "preview_urls": false,
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
+  "d1_databases": [{ "binding": "DB", "database_name": "cviz-render" }],
+  // Kho ảnh và video. KV không cần thẻ thanh toán, mỗi file tối đa 25 MB, tổng 1 GB.
+  // Khi cần nhiều hơn, thay bằng "r2_buckets": [{ "binding": "FILES", "bucket_name": "cviz-render" }]
+  "kv_namespaces": [{ "binding": "FILES_KV" }],
+  // Model AI miễn phí của Cloudflare và bộ chạy nền.
+  "ai": { "binding": "AI" },
+  "durable_objects": { "bindings": [{ "name": "RUNNER", "class_name": "Runner" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Runner"] }],
+  "compatibility_flags": ["nodejs_compat"],
+  // Tự lưu kết quả về kho cả khi mọi người đã đóng trình duyệt.
+  "triggers": { "crons": ["*/2 * * * *"] },
+  "observability": { "enabled": true }
+}
