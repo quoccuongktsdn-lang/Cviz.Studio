@@ -1,6 +1,8 @@
 import { IMAGE_MODELS, VIDEO_MODELS, MESH_MODELS, ASPECTS, MAX_REFS, LLMS, FREE_UNITS, PROVIDERS, estimate, kleinSize } from './models.js';
 import { MODE_INFO, GROUPS, multiItems, buildPrompt, buildSync, CAMERAS, EFFECTS, buildMotion } from './prompts.js';
 import { samples } from './samples.js';
+import { prepare, encode, modelCopy } from './images.js';
+import { packImage, readJob, multiLine } from './restore.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const top = $('#top'), rail = $('#rail'), main = $('#main'), panel = $('#panel'), dlg = $('#dlg');
@@ -32,7 +34,7 @@ const nameOf = (m) => (IMAGE_MODELS[m] || VIDEO_MODELS[m] || MESH_MODELS[m])?.na
 
 function freshModes() {
   const m = {};
-  for (const [k, info] of Object.entries(MODE_INFO)) m[k] = { main: null, refs: [], opts: Object.fromEntries(info.selects.map((s) => [s[0], s[2][0][0]])), prompt: '', dirty: false, models: ['klein4'], resolution: info.resolution || '1K', count: 1, aspect: info.aspect || 'auto', sel: null, slots: {}, multi: [...(info.multi?.def || [])], region: null };
+  for (const [k, info] of Object.entries(MODE_INFO)) m[k] = { main: null, refs: [], opts: Object.fromEntries(info.selects.map((s) => [s[0], s[2][0][0]])), prompt: '', dirty: false, models: ['klein4'], resolution: info.resolution || '1K', count: 1, aspect: info.aspect || 'auto', sel: null, seed: null, slots: {}, multi: [...(info.multi?.def || [])], region: null };
   m.sync = { hero: null, images: [], kind: 'raw', notes: '', model: 'klein9', resolution: '1K' };
   m.model3d = { main: null, model: 'trellis', resolution: '1024', sel: null };
   m.video = { main: null, end: null, model: 'pan', resolution: '1080p', duration: 5, audio: false, camera: 'auto', effect: 'none', notes: '', prompt: '', dirty: false, sel: null };
@@ -89,13 +91,14 @@ async function pickFromLibrary(max) {
 // ---------- Tải ảnh lên ----------
 async function upload(f) {
   if (!f.type.startsWith('image/')) throw new Error(`${f.name || 'File này'} không phải ảnh. Dùng JPG, PNG hoặc WebP.`);
-  let bmp;
-  try { bmp = await createImageBitmap(f); } catch { throw new Error('Trình duyệt không mở được ảnh này. Lưu lại thành JPG hoặc PNG.'); }
-  const k = Math.min(1, 3072 / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * k), hh = Math.round(bmp.height * k);
-  const c = h('canvas', { width: w, height: hh }), g = c.getContext('2d');
-  g.fillStyle = '#fff'; g.fillRect(0, 0, w, hh); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, w, hh); bmp.close();
-  const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.94));
-  const a = await api('POST', `assets?project=${S.pid}&w=${w}&h=${hh}&name=${encodeURIComponent((f.name || 'anh-dan').replace(/\.\w+$/, ''))}`, blob, 'image/jpeg');
+  const p = await prepare(f, S.me.maxFile);
+  if (!p.lossless) toast(`${f.name || 'Ảnh'} quá nặng so với kho nên đã được nén lại, còn ${p.w}×${p.h}.`);
+  return keepImage(p, (f.name || 'anh-dan').replace(/\.\w+$/, ''));
+}
+// Lưu ảnh vào kho kèm bản gửi model nếu có. Thiếu bản phụ thì bỏ cả ảnh, để không gửi nhầm ảnh quá lớn.
+async function keepImage(p, name) {
+  const a = await api('POST', `assets?project=${S.pid}&w=${p.w}&h=${p.h}&name=${encodeURIComponent(name)}`, p.blob, p.blob.type);
+  if (p.model) try { await api('PUT', `assets/${a.id}?v=l`, p.model, 'image/jpeg'); } catch (e) { await api('DELETE', 'assets/' + a.id).catch(() => {}); throw e; }
   const asset = { ...a, created_at: Date.now(), created_by: S.me.email };
   S.assets.unshift(asset);
   return asset;
@@ -231,8 +234,9 @@ function drawView() {
       h('button', { class: 'btn', onclick: () => { S.modes.video.main = a; S.modes.video.sel = null; S.tab = 'video'; drawRail(); draw(); } }, 'Làm video'),
       h('button', { class: 'btn', onclick: () => { if (S.modes.board.images.length < 12) S.modes.board.images.push(a); toast('Đã thêm vào danh sách ảnh của Kịch bản video.'); } }, 'Thêm vào kịch bản'));
     if (job.kind !== 'model') tools.append(h('button', { class: 'btn', onclick: () => ask('Prompt đã dùng', h('textarea', { class: 'long', readOnly: true, value: job.params.prompt, 'aria-label': 'Prompt' }), 'Dùng lại prompt này').then((ok) => { if (ok) { m.prompt = job.params.prompt; m.dirty = true; draw(); } }) }, 'Xem prompt'));
+    if (S.modes[job.mode] && 'sel' in S.modes[job.mode]) tools.append(h('button', { class: 'btn', onclick: act('Đang mở…', () => restore(job, m.sel)) }, 'Khôi phục thiết lập'));
     if (job.by === S.me.email || S.me.owner) tools.append(h('button', { class: 'btn', onclick: () => removeJob(job) }, 'Xóa'));
-    tools.append(h('span', { class: 'note', style: 'align-self:center' }, `${money(job.cost ?? job.est)}${job.cost == null && job.est > 0 ? ' (ước tính)' : ''}, ${job.by.split('@')[0]}, ${when(job.at)}`));
+    tools.append(h('span', { class: 'note', style: 'align-self:center' }, `${money(job.cost ?? job.est)}${job.cost == null && job.est > 0 ? ' (ước tính)' : ''}, ${job.by.split('@')[0]}, ${when(job.at)}${job.params.seed ? `, seed ${job.params.seed + Math.max(0, job.outputs.indexOf(m.sel))}` : ''}`));
   } else if (m.main) tools.append(h('button', { class: 'btn', onclick: () => { m.main = null; m.region = null; draw(); } }, 'Đổi ảnh gốc'), info.region && m.region ? h('button', { class: 'btn', onclick: () => { m.region = null; drawView(); } }, 'Bỏ khoanh vùng') : '', info.region ? h('span', { class: 'note', style: 'align-self:center' }, m.region ? 'AI chỉ sửa trong khung. Kéo lại để đổi vùng.' : 'Kéo chuột trên ảnh để khoanh vùng, không bắt buộc.') : '');
 
   const strip = h('div', { class: 'strip' }, jobsHere().map((j) => j.status === 'done'
@@ -248,6 +252,55 @@ async function removeJob(j, sure) {
   try { await api('DELETE', 'jobs/' + j.id); S.jobs = S.jobs.filter((x) => x !== j); S.assets = S.assets.filter((a) => !j.outputs.includes(a.id)); for (const m of Object.values(S.modes)) if (j.outputs.includes(m.sel)) m.sel = null; draw(); } catch (e) { toast(e.message, true); }
 }
 
+// Đưa bảng bên phải về đúng thiết lập của một lần chạy cũ.
+async function restore(job, output) {
+  const { ids, set, full } = readJob(job, output), tab = job.mode, m = S.modes[tab], pid = S.pid;
+  const lost = [], find = async (id) => {
+    if (!id) return null;
+    const a = S.assets.find((x) => x.id === id);
+    if (a) return a;
+    try { return await api('GET', 'assets/' + id); } catch { lost.push(id); return null; }
+  };
+  const got = { main: await find(ids.main) };
+  if ('end' in ids) got.end = await find(ids.end);
+  if (ids.refs) got.refs = (await Promise.all(ids.refs.map(find))).filter(Boolean);
+  if (ids.slots) got.slots = Object.fromEntries(await Promise.all(Object.entries(ids.slots).map(async ([k, v]) => [k, await find(v)])));
+  if (S.pid !== pid) return;
+  Object.assign(m, set, got, { sel: null });
+  if (!got.main && 'region' in m) m.region = null;
+  // Thiếu ảnh thì prompt cũ nói sai số thứ tự ảnh, nên không coi là khớp với lựa chọn nữa.
+  if (lost.length && 'dirty' in m) m.dirty = true;
+  S.tab = tab; drawRail(); draw();
+  if (lost.length) toast(`${lost.length} ảnh của lần chạy này đã bị xóa. Thêm lại ảnh và kiểm tra prompt trước khi chạy.`, true);
+  else toast(full ? 'Đã khôi phục ảnh, lựa chọn, model và prompt.' : 'Lần chạy cũ chưa lưu các lựa chọn, nên chỉ khôi phục được ảnh, model và prompt.');
+}
+// Bỏ ảnh đã xóa khỏi mọi bảng đang mở.
+function forget(id) {
+  S.assets = S.assets.filter((a) => a.id !== id);
+  for (const m of Object.values(S.modes)) {
+    for (const k of ['main', 'end', 'hero']) if (m[k]?.id === id) { m[k] = null; if ('region' in m) m.region = null; }
+    for (const k of ['refs', 'images']) if (m[k]) m[k] = m[k].filter((a) => a.id !== id);
+    for (const k of Object.keys(m.slots || {})) if (m.slots[k]?.id === id) m.slots[k] = null;
+    if (m.cut?.asset.id === id) m.cut = null;
+  }
+}
+async function removeAsset(a) {
+  const n = S.jobs.filter((j) => j.inputs.includes(a.id) || j.params.region?.id === a.id).length;
+  if (!(await ask('Xóa file này?', h('div', {}, h('p', {}, `“${a.name}” sẽ bị xóa hẳn, không khôi phục được.`), n > 0 && h('p', { style: 'margin-top:8px' }, `${n} lần chạy đã dùng ảnh này. Kết quả của chúng vẫn còn, nhưng không so sánh hay khôi phục đầy đủ được nữa.`)), 'Xóa hẳn'))) return;
+  await api('DELETE', 'assets/' + a.id);
+  forget(a.id); toast('Đã xóa.'); if (S.tab === 'library') drawLibrary();
+}
+async function removeProject(btn) {
+  const p = S.projects.find((x) => x.id === S.pid);
+  const i = h('input', { 'aria-label': 'Gõ lại tên dự án', autocomplete: 'off', required: true, placeholder: p.name });
+  if (!(await ask('Xóa cả dự án?', h('div', { style: 'display:grid;gap:10px' }, h('p', {}, `Mọi ảnh, video, mô hình và kịch bản của “${p.name}” sẽ bị xóa hẳn, không khôi phục được. Gõ lại tên dự án để xác nhận.`), i), 'Xóa hẳn dự án'))) return;
+  if (i.value.trim() !== p.name.trim()) throw new Error('Tên chưa khớp nên chưa xóa gì.');
+  for (let left = 1; left;) { left = (await api('DELETE', 'projects/' + p.id)).left; if (left) btn.textContent = `Còn ${left} file…`; }
+  S.projects = S.projects.filter((x) => x !== p); toast('Đã xóa dự án.');
+  if (S.projects[0]) return openProject(S.projects[0].id);
+  S.pid = null; S.jobs = S.assets = S.boards = []; S.modes = freshModes(); drawTop(); drawRail(); draw();
+}
+
 // ---------- Bảng thiết lập ảnh ----------
 function drawImagePanel() {
   const tab = S.tab, m = S.modes[tab], info = MODE_INFO[tab];
@@ -257,7 +310,7 @@ function drawImagePanel() {
   const slots = () => (info.slots || []).filter((s) => m.slots[s[0]]).map((s) => s[0]);
   const extra = () => [...slots().map((k) => m.slots[k].id), ...m.refs.map((r) => r.id)];
   // Mỗi mục được đánh dấu là một lần chạy riêng với thêm một dòng lệnh.
-  const runs = () => { const on = multiItems(info).filter((x) => m.multi.includes(x[0])); return on.length ? on.map((x) => ({ label: x[1], line: '\n' + info.multi.line + x[2] + '.' })) : [{ line: '' }]; };
+  const runs = () => { const on = multiItems(info).filter((x) => m.multi.includes(x[0])); return on.length ? on.map((x) => ({ key: x[0], label: x[1], line: multiLine(info, x) })) : [{ line: '' }]; };
   const total = () => m.models.reduce((s, k) => s + (estimate('image', k, m) || 0), 0) * runs().length;
   const est = h('strong'), go = h('button', { class: 'btn go', onclick: act('Đang gửi…', async () => {
     const ms = m.models.filter((k) => IMAGE_MODELS[k].price[m.resolution] !== undefined);
@@ -266,7 +319,7 @@ function drawImagePanel() {
     const cut = info.region && m.region ? await cropRegion(m) : null, first = cut ? cut.asset.id : m.main.id;
     const inputs = [first, ...extra()];
     if (ms.some((k) => IMAGE_MODELS[k].provider === 'cf')) await smallCopies(inputs, 's');
-    const rs = await Promise.allSettled(runs().flatMap((r) => ms.map((model) => api('POST', 'jobs', { project: S.pid, kind: 'image', mode: tab, model, inputs, params: { prompt: m.prompt + r.line, resolution: m.resolution, count: m.count, aspect: cut ? 'auto' : m.aspect, label: r.label, region: cut?.region, grid: tab === 'story' ? +m.opts.grid : undefined } }))));
+    const rs = await Promise.allSettled(runs().flatMap((r) => ms.map((model) => api('POST', 'jobs', { project: S.pid, kind: 'image', mode: tab, model, inputs, params: { prompt: m.prompt + r.line, resolution: m.resolution, count: m.count, aspect: cut ? 'auto' : m.aspect, label: r.label, region: cut?.region, grid: tab === 'story' ? +m.opts.grid : undefined, seed: m.seed ?? undefined, ui: packImage(m, r.key) } }))));
     rs.forEach((r) => (r.status === 'fulfilled' ? S.jobs.unshift(r.value) : toast(r.reason.message, true)));
     await refreshMe(); if (S.tab === tab) drawView();
   }) }, 'Render');
@@ -311,7 +364,9 @@ function drawImagePanel() {
       roll('Model và đầu ra', true, models, h('div', { class: 'two' },
         field('Độ phân giải', select(['1K', '2K', '4K', '8K'].map((x) => [x, x]), m.resolution, (v) => { m.resolution = v; drawModels(); foot(); })),
         field('Số ảnh mỗi model', select([1, 2, 3, 4].map((x) => [String(x), String(x)]), String(m.count), (v) => { m.count = +v; foot(); }))),
-        field('Tỉ lệ khung', select(ASPECTS.map((a) => [a, a === 'auto' ? 'Theo ảnh gốc' : a]), m.aspect, (v) => { m.aspect = v; })))),
+        field('Tỉ lệ khung', select(ASPECTS.map((a) => [a, a === 'auto' ? 'Theo ảnh gốc' : a]), m.aspect, (v) => { m.aspect = v; foot(); })),
+        field('Seed, để trống là ngẫu nhiên', h('input', { type: 'number', min: 1, max: 2147483640, step: 1, value: m.seed ?? '', onchange: (e) => { const v = Math.round(+e.target.value); m.seed = v >= 1 && v <= 2147483640 ? v : null; e.target.value = m.seed ?? ''; } })),
+        h('p', { class: 'note' }, 'Cùng seed cho ảnh gần giống lần trước, không trùng hoàn toàn. Chỉ có tác dụng với FLUX.2 klein.'))),
     h('div', { class: 'foot' }, why, quota, h('div', { class: 'est' }, h('span', {}, 'Chi phí ước tính'), est), go));
   drawModels(); sync();
 }
@@ -361,7 +416,7 @@ function drawVideoPanel() {
     h('div', { class: 'foot' }, !m.main && h('div', { class: 'note' }, 'Thêm ảnh đầu để bắt đầu.'), h('div', { class: 'est' }, h('span', {}, 'Chi phí ước tính'), est),
       h('button', { class: 'btn go', disabled: !m.main, onclick: act('Đang gửi…', async (btn) => {
         if (cost() > 0 && !(await confirmCost('Chạy video này?', cost(), `${v.name}, ${m.duration} giây, ${m.resolution}.`))) return;
-        const j = await runVideo('video', { model: m.model, move: fx[2] ? (m.effect === 'day2night' && !m.end ? 'light' : 'still') : m.camera, inputs: [m.main.id, ...(m.end && !v.noEnd ? [m.end.id] : [])], params: { prompt: m.prompt, duration: m.duration, resolution: m.resolution, audio: m.audio } }, (p) => { btn.textContent = `Đang dựng ${Math.round(p * 100)}%`; });
+        const j = await runVideo('video', { model: m.model, move: fx[2] ? (m.effect === 'day2night' && !m.end ? 'light' : 'still') : m.camera, inputs: [m.main.id, ...(m.end && !v.noEnd ? [m.end.id] : [])], params: { prompt: m.prompt, duration: m.duration, resolution: m.resolution, audio: m.audio, ui: { end: m.end?.id, camera: m.camera, effect: m.effect, notes: m.notes, dirty: m.dirty } } }, (p) => { btn.textContent = `Đang dựng ${Math.round(p * 100)}%`; });
         if (j.outputs[0]) m.sel = j.outputs[0];
         await refreshMe(); if (S.tab === 'video') drawView();
       }) }, 'Tạo video')));
@@ -370,8 +425,14 @@ function drawVideoPanel() {
 
 // ---------- Khoanh vùng, ghép lại, tách ô ----------
 const loadImg = async (id) => { const r = await fetch(file(id)); if (!r.ok) throw new Error('Không tải được ảnh. Tải lại trang rồi thử lại.'); return createImageBitmap(await r.blob()); };
-const toBlob = (c, type = 'image/jpeg', q = 0.95) => new Promise((r) => c.toBlob(r, type, q));
-async function saveCanvas(c, name) { const a = { ...(await api('POST', `assets?project=${S.pid}&w=${c.width}&h=${c.height}&name=${encodeURIComponent(name)}`, await toBlob(c), 'image/jpeg')), created_at: Date.now(), created_by: S.me.email }; S.assets.unshift(a); return a; }
+// Lưu canvas không nén mất dữ liệu, để sửa nhiều lần mà ảnh không xuống cấp.
+async function saveCanvas(c, name) {
+  const o = new OffscreenCanvas(c.width, c.height); o.getContext('2d').drawImage(c, 0, 0);
+  const p = await encode(o, S.me.maxFile);
+  if (!p.lossless) toast('Ảnh quá lớn so với kho nên phải nén JPEG, chất lượng giảm nhẹ.', true);
+  p.model = await modelCopy(o, p.blob.size);
+  return keepImage(p, name);
+}
 function regionTool(stage, img, m) {
   const layer = h('div', { class: 'region' }), box = h('i', { hidden: true }); layer.append(box); stage.append(layer);
   let R;
@@ -398,8 +459,8 @@ async function cropRegion(m) {
   return { asset: m.cut.asset, region: { id: m.main.id, c, r: m.region } };
 }
 // Dán vùng đã sửa vào ảnh gốc: cân màu theo viền ngữ cảnh rồi hòa mép, phần ngoài giữ nguyên.
-async function pasteBack(job, m) {
-  const { id, c, r } = job.params.region, [A, B] = await Promise.all([loadImg(id), loadImg(m.sel)]);
+async function pasteBack(job, m, from = m.sel) {
+  const { id, c, r } = job.params.region, [A, B] = await Promise.all([loadImg(id), loadImg(from)]);
   const cv = h('canvas', { width: A.width, height: A.height }), g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(A, 0, 0);
   const X = Math.round(c[0] * A.width), Y = Math.round(c[1] * A.height), W = Math.min(A.width - X, Math.round(c[2] * A.width)), H = Math.min(A.height - Y, Math.round(c[3] * A.height));
   const t = h('canvas', { width: W, height: H }), q = t.getContext('2d', { willReadFrequently: true }); q.imageSmoothingQuality = 'high'; q.drawImage(B, 0, 0, W, H);
@@ -409,7 +470,8 @@ async function pasteBack(job, m) {
   const s = d.map((v) => (k > 50 ? Math.max(-24, Math.min(24, v / k)) : 0));
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const a = Math.max(0, 1 - dist(x, y) / f); if (!a) continue; const e = a * a * (3 - 2 * a), i = (y * W + x) * 4; for (let z = 0; z < 3; z++) o.data[i + z] = o.data[i + z] * (1 - e) + Math.max(0, Math.min(255, n.data[i + z] + s[z])) * e; }
   g.putImageData(o, X, Y); A.close(); B.close();
-  m.main = await saveCanvas(cv, 'da-sua'); m.sel = null; m.region = null; draw(); toast('Đã ghép và lưu vào thư viện. Ảnh này đang là ảnh gốc để sửa tiếp.');
+  m.main = await saveCanvas(cv, 'da-sua'); if (from !== m.sel) return;
+  m.sel = null; m.region = null; draw(); toast('Đã ghép và lưu vào thư viện. Ảnh này đang là ảnh gốc để sửa tiếp.');
 }
 async function splitGrid(a, n) {
   const b = await loadImg(a.id), w = Math.floor(b.width / n), hh = Math.floor(b.height / n), out = [];
@@ -600,9 +662,11 @@ function drawLibrary() {
   const by = Object.fromEntries(S.jobs.flatMap((j) => j.outputs.map((o) => [o, j])));
   const kinds = { all: ['Tất cả', () => true], img: ['Ảnh render', (a) => by[a.id]?.kind === 'image'], vid: ['Video', (a) => a.type.startsWith('video/')], mesh: ['Mô hình 3D', (a) => a.type.startsWith('model/')], up: ['Ảnh tải lên', (a) => !by[a.id] && a.type.startsWith('image/')] };
   const list = S.assets.filter(kinds[libKind][1]);
-  main.replaceChildren(h('div', { class: 'page' }, h('h1', {}, 'Thư viện'), h('div', { class: 'row' }, Object.entries(kinds).map(([k, [t]]) => h('button', { class: 'btn' + (libKind === k ? ' go' : ''), 'aria-pressed': String(libKind === k), onclick: () => { libKind = k; drawLibrary(); } }, t))),
+  const size = h('span', { class: 'note' }), space = h('div', { class: 'row' }, size, S.me.owner && h('button', { class: 'link', onclick: act('Đang xóa…', removeProject) }, 'Xóa dự án này'));
+  api('GET', 'storage').then((d) => { size.textContent = `Kho của mọi dự án đang dùng ${Math.round(d.used / 1e6).toLocaleString('vi-VN')} MB${d.limit ? ` trên khoảng ${d.limit / 1e6} MB miễn phí` : ''}.`; }).catch(() => {});
+  main.replaceChildren(h('div', { class: 'page' }, h('h1', {}, 'Thư viện'), h('div', { class: 'row' }, Object.entries(kinds).map(([k, [t]]) => h('button', { class: 'btn' + (libKind === k ? ' go' : ''), 'aria-pressed': String(libKind === k), onclick: () => { libKind = k; drawLibrary(); } }, t))), space,
     list.length ? h('div', { class: 'grid' }, list.map((a) => { const j = by[a.id]; const vid = a.type.startsWith('video/'); return h('button', { class: 'cell', 'aria-label': 'Mở ' + a.name, onclick: () => {
-      if (j && S.modes[j.mode] && 'sel' in S.modes[j.mode]) { S.modes[j.mode].sel = a.id; S.tab = j.mode; drawRail(); draw(); } else ask(a.name, vid ? h('video', { src: file(a.id), controls: true, style: 'width:100%;max-height:65vh' }) : h('img', { src: file(a.id), alt: a.name, style: 'width:100%;max-height:65vh;object-fit:contain' }), 'Tải về', true).then((ok) => { if (ok) h('a', { href: file(a.id) + '?dl' }).click(); });
+      if (j && S.modes[j.mode] && 'sel' in S.modes[j.mode]) { S.modes[j.mode].sel = a.id; S.tab = j.mode; drawRail(); draw(); } else ask(a.name, h('div', {}, vid ? h('video', { src: file(a.id), controls: true, style: 'width:100%;max-height:65vh' }) : h('img', { src: file(a.id), alt: a.name, style: 'width:100%;max-height:65vh;object-fit:contain' }), !j && (a.created_by === S.me.email || S.me.owner) && h('button', { type: 'button', class: 'link', onclick: () => { dlg.addEventListener('close', () => removeAsset(a).catch((e) => toast(e.message, true)), { once: true }); dlg.close(); } }, 'Xóa file này')), 'Tải về', true).then((ok) => { if (ok) h('a', { href: file(a.id) + '?dl' }).click(); });
     } }, h('span', { class: 'im' }, pic(a.id, vid ? 'video' : a.type.startsWith('model/') ? 'model' : 'image')), h('small', {}, j ? `${MODE_INFO[j.mode]?.title || (j.mode === 'sync' ? 'Đồng bộ' : j.mode === 'model3d' ? 'Ảnh thành 3D' : 'Video')}, ${nameOf(j.model)}` : a.name), h('small', {}, `${a.created_by.split('@')[0]}, ${when(a.created_at)}`)); }))
       : h('p', { class: 'note' }, 'Chưa có gì ở đây. Kết quả render và video của dự án sẽ tự lưu vào mục này.')));
 }
@@ -639,15 +703,16 @@ async function drawKeys() {
   main.replaceChildren(h('div', { class: 'page' }, h('h1', {}, 'Model và khóa API'),
     h('p', { class: 'note' }, 'Khóa được mã hóa trước khi lưu, dùng chung cho cả team và không hiện lại với bất kỳ ai.'),
     h('div', { class: 'prov' }, h('h2', {}, 'Miễn phí, không cần khóa'), h('p', {}, 'FLUX.2 klein để render và chỉnh sửa ảnh, Gemma 4 để đọc ảnh, Chuyển động máy để làm video.'), h('p', { class: 'note' }, `Hôm nay đã dùng ${Math.round(d.units / FREE_UNITS * 100)}% lượt miễn phí của Cloudflare. Lượt mới có lúc 7 giờ sáng. App tự dừng trước khi vượt mức.`),
-      h('div', { class: 'row' }, h('button', { class: 'btn go', onclick: act('Đang chạy thử…', selfTest) }, 'Chạy thử mọi tính năng miễn phí')), h('div', { id: 'test', 'aria-live': 'polite' })),
+      h('div', { class: 'row' }, h('button', { class: 'btn go', onclick: act('Đang chạy thử…', selfTest) }, 'Chạy thử mọi tính năng miễn phí')), h('p', { class: 'note' }, 'Bài thử đầy đủ mất vài phút và dùng khoảng một nửa lượt miễn phí trong ngày. Giữ nguyên trang này tới khi xong.'), h('div', { id: 'test', 'aria-live': 'polite' })),
     row('hf'), row('gemini'),
     h('div', { class: 'prov' }, h('h2', {}, 'Model đọc ảnh, viết prompt và kịch bản'), h('div', { style: 'display:grid;gap:10px' }, Object.entries(LLMS).map(([k, x]) => h('label', { class: 'check' }, h('input', { type: 'radio', name: 'llm', checked: d.llm === k, disabled: !has(x.provider), onchange: async () => { try { await api('PUT', 'llm', { llm: k }); await refreshMe(); toast('Đã chọn ' + x.name + '.'); } catch (e) { toast(e.message, true); drawKeys(); } } }), h('span', {}, x.name), h('small', {}, x.note + (has(x.provider) ? '' : ` Cần khóa ${PROVIDERS[x.provider].name}.`)))))),
     h('h1', { style: 'margin-top:10px' }, 'Model trả phí'), row('google'), row('fal')));
 }
 
 // Chạy lần lượt mọi tính năng bằng model miễn phí với hình mẫu, báo từng bước đạt hay lỗi.
+const TEST_UNITS = 5500; // số lượt bài thử đầy đủ cần, đo được khoảng 4.700 đến 5.100
 let testing = false;
-async function selfTest() { if (testing) return toast('Đang chạy thử, chờ xong rồi bấm lại.'); testing = true; try { await runTests(); } finally { testing = false; } }
+async function selfTest() { if (testing) return toast('Đang chạy thử, chờ xong rồi bấm lại.'); if (FREE_UNITS - S.me.units < TEST_UNITS && !(await ask('Lượt miễn phí hôm nay có thể không đủ', h('p', {}, 'Các bước cuối có thể báo lỗi hết lượt. Lượt mới có lúc 7 giờ sáng.'), 'Vẫn chạy'))) return; testing = true; try { await runTests(); } finally { testing = false; } }
 async function runTests() {
   const box = $('#test'), list = h('ol', { class: 'steps' }); box.replaceChildren(list);
   const p = S.projects.find((x) => x.name === 'Chạy thử tính năng') || await api('POST', 'projects', { name: 'Chạy thử tính năng' });
@@ -667,27 +732,53 @@ async function runTests() {
   await step('Tải ảnh lên', async () => { for (const [k, blob] of Object.entries(await samples())) img[k] = await upload(new File([blob], 'mau-' + k + '.png', { type: 'image/png' })); });
   if (!img.screenshot) return;
   await step('Đọc ảnh và viết prompt', () => analyze({ target: 'screenshot', main: img.screenshot.id, refs: [], options: {}, notes: 'nhà phố nhiệt đới, nắng chiều' }));
-  const done = [];
-  for (const k of ['sketch', 'screenshot', 'space', 'floorplan', 'concept', 'light', 'material', 'people', 'edit', 'restyle', 'angles', 'kitchen', 'texture', 'drawing']) await step(MODE_INFO[k].title, async () => {
-    // Các chức năng chỉnh sửa dùng lại ảnh render vừa tạo.
-    img[k] ||= ['light', 'material', 'people', 'edit', 'restyle', 'angles', 'drawing'].includes(k) && done[1] ? { id: done[1] } : k === 'kitchen' ? img.space : img.screenshot;
-    const o = Object.fromEntries(MODE_INFO[k].selects.map((s) => [s[0], s[2][0][0]]));
-    if (k === 'material') o.materials = 'mảng tường tầng 1 bên trái ốp đá bazan xám sẫm khổ lớn';
-    if (k === 'edit') o.change = 'thêm một cây xanh lớn ở góc phải';
-    const pick = multiItems(MODE_INFO[k]).find((x) => x[0] === MODE_INFO[k].multi.def[0]);
-    await smallCopies([img[k].id], 's');
-    const j = await wait(await api('POST', 'jobs', { project: S.pid, kind: 'image', mode: k, model: 'klein4', inputs: [img[k].id], params: { prompt: buildPrompt(k, o, 0) + (pick ? '\n' + MODE_INFO[k].multi.line + pick[2] + '.' : ''), label: pick?.[1], resolution: '1K', count: 1, aspect: MODE_INFO[k].aspect || 'auto' } }));
-    done.push(j.outputs[0]);
+  const done = {}, R = () => ({ id: done.screenshot || img.screenshot.id });
+  // Ảnh gốc cho từng chế độ. Chế độ chỉnh sửa dùng lại ảnh vừa render từ Screenshot 3D.
+  const from = { sketch: 'sketch', screenshot: 'screenshot', concept: 'screenshot', space: 'space', fnb: 'space', pano: 'pano', floorplan: 'floorplan', roomplan: 'floorplan', master: 'master', kitchen: 'space', sample: 'texture', texture: 'texture' };
+  const fill = { material: { materials: 'mảng tường tầng 1 bên trái ốp đá bazan xám sẫm khổ lớn' }, edit: { change: 'thêm một cây xanh lớn ở góc phải' }, object: { do: 'add', change: 'đặt chiếc ghế ở khoảng sân phía trước' }, redesign: { notes: 'cập nhật theo model mới' }, sheet: { sign: 'VILLA MẪU' } };
+  const more = { object: () => [img.chair], redesign: () => [img.screenshot], site: () => [R()] };
+  const order = ['screenshot', ...Object.keys(MODE_INFO).filter((k) => k !== 'screenshot')], ratio = async (id) => { const b = await loadImg(id), v = b.width / b.height; b.close(); return v; };
+  let last;
+  for (const k of order) await step(MODE_INFO[k].title, async () => {
+    const info = MODE_INFO[k], base = from[k] ? img[from[k]] : R(), extra = more[k]?.() || [], o = { ...Object.fromEntries(info.selects.map((x) => [x[0], x[2][0][0]])), ...fill[k] };
+    const slots = extra.length && info.slots ? [info.slots[0][0]] : [], refs = info.slots ? [] : extra, pick = multiItems(info).find((x) => x[0] === info.multi.def[0]), aspect = info.aspect || 'auto';
+    const inputs = [base, ...extra].map((a) => a.id);
+    await smallCopies(inputs, 's');
+    const m = { main: base, refs, slots: Object.fromEntries(slots.map((x, i) => [x, extra[i]])), opts: o, aspect, dirty: false };
+    const j = await wait(await api('POST', 'jobs', { project: S.pid, kind: 'image', mode: k, model: 'klein4', inputs, params: { prompt: buildPrompt(k, o, refs.length, slots) + (pick ? multiLine(info, pick) : ''), label: pick?.[1], resolution: k === 'upscale' ? '2K' : '1K', count: 1, aspect, ui: packImage(m, pick?.[0]) } }));
+    done[k] = j.outputs[0]; last = j;
+    // Đạt nghĩa là có ảnh mở được và đúng tỉ lệ. Đẹp hay không vẫn phải xem bằng mắt.
+    const [a, b] = aspect.split(':').map(Number), want = aspect === 'auto' ? await ratio(base.id) : a / b, got = await ratio(done[k]);
+    if (Math.abs(got / want - 1) > 0.05) throw new Error(`Ảnh ra sai tỉ lệ: ${got.toFixed(2)} thay vì ${want.toFixed(2)}.`);
   });
-  const src = done.length ? done.slice(0, 3) : [img.screenshot.id];
+  await step('Đồng bộ nhiều ảnh', async () => { await smallCopies([img.sketch.id, R().id], 's'); await wait(await api('POST', 'jobs', { project: S.pid, kind: 'image', mode: 'sync', model: 'klein4', inputs: [img.sketch.id, R().id], params: { prompt: buildSync('raw', ''), resolution: '1K', count: 1, aspect: 'auto' } })); });
+  await step('Ghép vùng: phần ngoài vùng không đổi', async () => {
+    const id = img.screenshot.id, g = { id, c: [0.3, 0.3, 0.4, 0.4], r: [0.4, 0.4, 0.2, 0.2] }, tmp = {};
+    await pasteBack({ params: { region: g } }, tmp, R().id);
+    const px = async (x) => { const b = await loadImg(x), c = new OffscreenCanvas(b.width, b.height), q = c.getContext('2d'); q.drawImage(b, 0, 0); b.close(); return q.getImageData(0, 0, c.width, c.height); };
+    const [A, B] = [await px(id), await px(tmp.main.id)]; let out = 0, inside = 0;
+    for (let y = 0; y < A.height; y++) for (let x = 0; x < A.width; x++) { const i = (y * A.width + x) * 4, d = A.data[i] !== B.data[i] || A.data[i + 1] !== B.data[i + 1] || A.data[i + 2] !== B.data[i + 2], u = x / A.width, v = y / A.height; if (u < 0.3 || u >= 0.7 || v < 0.3 || v >= 0.7) out += d; else inside += d; }
+    await api('DELETE', 'assets/' + tmp.main.id); forget(tmp.main.id);
+    if (out) throw new Error(out + ' điểm ảnh ngoài vùng bị đổi.');
+    if (!inside) throw new Error('Vùng sửa không được ghép vào.');
+  });
+  if (last) await step('Khôi phục thiết lập', async () => {
+    const { set, ids, full } = readJob(last, last.outputs[0]);
+    if (!full || !ids.main || set.dirty || !set.seed || set.prompt + (set.multi[0] ? multiLine(MODE_INFO[last.mode], multiItems(MODE_INFO[last.mode]).find((x) => x[0] === set.multi[0])) : '') !== last.params.prompt) throw new Error('Thiết lập mở lại không khớp với lần chạy.');
+  });
+  if (done.texture) await step('Bộ map PBR', async () => { const { pbrMaps } = await import('./pbr.js'); if ((await pbrMaps(file(done.texture), 'brick')).length < 5) throw new Error('Thiếu map.'); });
+  if (done.pano) await step('Xem 360', async () => { const { panoView } = await import('./pano.js'); await panoView(file(done.pano)); });
+  const src = Object.values(done).slice(0, 3); if (!src.length) src.push(img.screenshot.id);
   const board = await step('Viết kịch bản video', async () => { await llmReady(src); const r = await api('POST', 'boards', { project: S.pid, images: src, brief: 'Phim giới thiệu ngắn, nhịp chậm', audience: '', seconds: 8, aspect: '16:9', model: 'pan' }); r.data.resolution = '720p'; r.data.shots = r.data.shots.slice(0, 3); r.data.shots.forEach((s) => { s.duration = 2; }); await api('PUT', 'boards/' + r.id, { data: r.data }); S.boards.unshift(r); return r; });
   const shots = board?.data.shots || src.slice(0, 2).map((id, i) => ({ id: String(i), image: id, move: i ? 'right' : 'in' })), clips = [];
   await step('Tạo video bằng Chuyển động máy', async () => { for (const s of shots) { const j = await runVideo('board', { model: 'pan', move: s.move, shot: board ? board.id + ':' + s.id : null, inputs: [s.image], params: { prompt: 'camera move', duration: 2, resolution: '720p' } }); clips.push(j.outputs[0]); } });
   if (clips.length) await step('Ghép thành phim', async () => { const { mergeClips } = await import('./merge.js'); const r = await mergeClips(clips.map(file)); const a = await api('POST', `assets?project=${S.pid}&w=${r.w}&h=${r.h}&name=phim-chay-thu`, r.blob, 'video/mp4'); S.assets.unshift({ ...a, created_at: Date.now(), created_by: S.me.email }); });
   if (S.me.has.hf) await step('Video AI bằng LTX-2.5, có thể mất vài phút', async () => wait(await runVideo('video', { model: 'ltx', inputs: [src[0]], params: { prompt: buildMotion('in', 2, false, ''), duration: 2, resolution: '512p' } }), 12e5));
   else ol.append(h('li', {}, 'Video AI bằng LTX-2.5: ', h('span', { class: 'note' }, 'bỏ qua vì chưa có khóa Hugging Face')));
+  ol.append(h('li', {}, 'Ảnh thành 3D và các model trả phí: ', h('span', { class: 'note' }, 'không nằm trong bài thử này')));
   try { S.assets = await api('GET', 'assets?project=' + S.pid); await refreshMe(); } catch {}
-  ol.after(h('p', { class: bad ? 'err' : 'ok' }, bad ? `Xong, có ${bad} bước lỗi. Chụp màn hình phần này để tìm nguyên nhân.` : 'Xong, mọi bước đều đạt. Xem kết quả trong Thư viện của dự án “Chạy thử tính năng”.'));
+  ol.after(h('p', { class: bad ? 'err' : 'ok' }, bad ? `Xong, có ${bad} bước lỗi. Chụp màn hình phần này để tìm nguyên nhân.` : 'Xong, mọi bước đều đạt. Xem kết quả trong Thư viện của dự án “Chạy thử tính năng”. Đạt chỉ có nghĩa là chạy được, chất lượng ảnh cần xem bằng mắt.'),
+    h('button', { class: 'btn', onclick: act('', async () => { await navigator.clipboard.writeText([...ol.children].map((x, i) => `${i + 1}. ${x.textContent}`).join('\n')); toast('Đã sao chép kết quả.'); }) }, 'Sao chép kết quả'));
 }
 
 // ---------- Điều phối ----------

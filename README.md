@@ -18,15 +18,20 @@ src/                 Máy chủ
   index.js           API, gọi model, ngân sách, chạy nền
   access.js          Xác minh đăng nhập Cloudflare Access
   keys.js            Mã hóa và lưu khóa API
-  files.js           Kho file trên KV
+  files.js           Kho file trên KV, bản ảnh gửi model, xóa file
+  params.js          Kiểm tra seed và thiết lập lưu kèm mỗi lần chạy
   prompts.js         Lệnh cho model đọc ảnh và viết kịch bản
 public/              Giao diện
   app.js             Toàn bộ màn hình và thao tác
   tools.js           Các chức năng bổ sung. Thêm chức năng ảnh mới ở đây
   prompts.js         Các chức năng gốc, nhóm menu, cách ghép prompt
   models.js          Danh sách model và đơn giá
+  images.js          Giữ nguyên ảnh gốc khi tải lên, lưu canvas không mất dữ liệu
+  restore.js         Lưu và mở lại thiết lập của một lần render
   merge.js pbr.js pano.js samples.js   Ghép video, map PBR, xem 360, ảnh mẫu
 dev/local.js         Chỉ dùng khi chạy trên máy
+dev/mock.js          Chạy trên máy với AI giả lập, không tốn lượt
+test/                Kiểm tra tự động
 wrangler.jsonc       Cấu hình bản chạy thật
 wrangler.dev.jsonc   Cấu hình chạy trên máy
 ```
@@ -42,6 +47,13 @@ npm run dev
 ```
 
 Mở http://localhost:8787. Bản này tự đăng nhập với vai trò chủ app và dùng dữ liệu riêng trên máy. Model miễn phí vẫn chạy trên Cloudflare nên có trừ vào lượt trong ngày.
+
+Muốn thử thao tác mà không tốn lượt, dùng AI giả lập (ảnh ra chỉ là ô màu):
+
+```
+npm run dev:mock
+npm test
+```
 
 ## Deploy
 

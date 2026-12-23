@@ -2,7 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 import { IMAGE_MODELS, VIDEO_MODELS, TABLE, LONG_EDGE, ASPECTS, LLMS, FREE_UNITS, PROVIDERS, MAX_REFS, estimate, gptSize, kleinSize, ltxSize } from '../public/models.js';
 import { MODE_INFO } from '../public/prompts.js';
 import { accessEmail } from './access.js';
-import { withFiles } from './files.js';
+import { withFiles, forModel, wipe } from './files.js';
+import { cleanUi, pickSeed } from './params.js';
 import { getKey, saveKey, dropKey, listKeys } from './keys.js';
 import { analyzePrompt, motionPrompt, boardPrompt, parseJson } from './prompts.js';
 
@@ -70,8 +71,9 @@ async function falFail(r) {
   if (/content|policy|safety|sensitive/i.test(d) && r.status === 422) return 'Model từ chối vì bộ lọc nội dung. Đổi prompt hoặc ảnh rồi chạy lại. Chi tiết: ' + d;
   return `fal.ai báo lỗi ${r.status}: ${d}`;
 }
-async function toFal(env, asset) {
-  const obj = await env.FILES.get(asset.id);
+async function toFal(env, asset, original) {
+  if (!original) asset = await forModel(env, asset);
+  const obj = await env.FILES.get(asset.key || asset.id);
   if (!obj) throw new Fail(404, 'Không tìm thấy ảnh đầu vào. Tải ảnh lên lại.');
   const r = await fetch(`${env.FAL_REST || 'https://rest.fal.ai'}/storage/upload/initiate?storage_type=fal-cdn-v3`, {
     method: 'POST', headers: { ...(await auth(env)), 'content-type': 'application/json', 'X-Fal-Object-Lifecycle': JSON.stringify({ expiration_duration_seconds: 86400 }) },
@@ -193,7 +195,7 @@ async function runKlein(env, j, p, assets) {
   const size = kleinSize(p.resolution, ratioOf(p, assets[0])), imgs = await Promise.all(assets.map((a) => smallCopy(env, a, 's'))), out = [];
   for (let n = 0; n < p.count; n++) {
     const f = new FormData();
-    f.append('prompt', p.prompt); f.append('width', String(size.width)); f.append('height', String(size.height)); f.append('seed', String(1 + Math.floor(Math.random() * 2147483646)));
+    f.append('prompt', p.prompt); f.append('width', String(size.width)); f.append('height', String(size.height)); f.append('seed', String((p.seed ?? pickSeed()) + n));
     imgs.forEach((b, i) => f.append('input_image_' + i, new Blob([b], { type: 'image/jpeg' }), i + '.jpg'));
     const body = new Response(f);
     let r;
@@ -209,8 +211,8 @@ async function runKlein(env, j, p, assets) {
 // Gọi thẳng Google bằng khóa của chủ app.
 async function runGoogle(env, j, p, assets) {
   const key = await needKey(env, 'google'), out = [];
-  const imgs = await Promise.all(assets.map(async (a) => {
-    const o = await env.FILES.get(a.id);
+  const imgs = await Promise.all(assets.map(async (x) => {
+    const a = await forModel(env, x), o = await env.FILES.get(a.key || a.id);
     if (!o) throw new Fail(404, 'Không tìm thấy ảnh đầu vào.');
     return { type: 'image', mime_type: a.type, data: Buffer.from(await o.arrayBuffer()).toString('base64') };
   }));
@@ -246,7 +248,8 @@ function space(base, token, label) {
   const down = (r) => new Fail(502, `${label} trên Hugging Face không phản hồi (lỗi ${r.status}). Trang này do bên khác vận hành nên có lúc ngừng. Thử lại sau.`);
   return {
     async upload(env, asset) {
-      const src = await env.FILES.get(asset.id);
+      asset = await forModel(env, asset);
+      const src = await env.FILES.get(asset.key || asset.id);
       if (!src) throw new Fail(404, 'Không tìm thấy ảnh đầu vào.');
       const f = new FormData(); f.append('files', new Blob([await src.arrayBuffer()], { type: asset.type }), 'input.' + asset.type.split('/')[1]);
       const up = await fetch(base + '/gradio_api/upload', { method: 'POST', headers: h, body: f });
@@ -360,6 +363,10 @@ async function createJob(env, me, b) {
     const g = b.params.region, box = (a) => Array.isArray(a) && a.length === 4 && a.every((n) => typeof n === 'number' && n >= 0 && n <= 1);
     if (g && box(g.c) && box(g.r) && (await getAssets(env, [g.id], b.project)).length) p.region = { id: str(g.id, 60), c: g.c, r: g.r };
   }
+  // Seed chỉ có tác dụng với FLUX.2 klein. Cùng seed cho ảnh gần giống, Cloudflare không bảo đảm trùng hoàn toàn.
+  if (m.provider === 'cf') p.seed = pickSeed(b.params.seed);
+  const ui = cleanUi(b.params.ui);
+  if (ui) p.ui = ui;
   const est = estimate(kind, b.model, p);
   if (est === null) throw new Fail(400, `${m.name} không hỗ trợ độ phân giải ${str(p.resolution, 10)}.`);
   if (kind !== 'image' && est > 0 && b.confirmed !== true) throw new Fail(400, 'Lệnh này cần được xác nhận chi phí trước khi chạy.');
@@ -380,7 +387,7 @@ async function createJob(env, me, b) {
       await env.RUNNER.get(env.RUNNER.idFromName(id)).start(id);
       return getJob(env, id);
     }
-    const urls = await Promise.all(assets.map((a) => toFal(env, a)));
+    const urls = await Promise.all(assets.map((a) => toFal(env, a, m.only === 'upscale')));
     const r = await fetch(`${env.FAL_QUEUE || 'https://queue.fal.run'}/${m.endpoint}`, {
       method: 'POST', headers: { ...(await auth(env)), 'content-type': 'application/json' }, body: JSON.stringify(falInput(kind, b.model, p, urls, assets[0])),
     });
@@ -515,14 +522,53 @@ async function api(request, env, me, url) {
       return json(a);
     }
     case 'PUT assets/:id': {
-      // Bản thu nhỏ cho các model miễn phí: s dưới 512 điểm ảnh, m khoảng 1024.
+      // Bản phụ của ảnh: s dưới 512 điểm ảnh, m khoảng 1024, l tối đa 3072 để gửi model khi ảnh gốc quá lớn.
       const v = q.get('v'), size = +request.headers.get('content-length');
-      if (!['s', 'm'].includes(v) || request.headers.get('content-type') !== 'image/jpeg' || !size || size > 2e6) throw new Fail(400, 'Bản thu nhỏ không hợp lệ.');
+      if (!['s', 'm', 'l'].includes(v) || request.headers.get('content-type') !== 'image/jpeg' || !size || size > (v === 'l' ? 12e6 : 2e6)) throw new Fail(400, 'Bản thu nhỏ không hợp lệ.');
       if (!(await env.DB.prepare('SELECT 1 FROM assets WHERE id=?').bind(id).first())) throw new Fail(404, 'Không tìm thấy ảnh.');
       await env.FILES.put(`${id}.${v}`, request.body, { httpMetadata: { contentType: 'image/jpeg' } });
       return json({ ok: true });
     }
     case 'GET assets': return json((await env.DB.prepare('SELECT id,job,name,type,w,h,created_by,created_at FROM assets WHERE project=? ORDER BY created_at DESC LIMIT 500').bind(q.get('project')).all()).results);
+
+    case 'GET assets/:id': {
+      const a = await env.DB.prepare('SELECT id,job,name,type,w,h,created_by,created_at FROM assets WHERE id=?').bind(id).first();
+      if (!a) throw new Fail(404, 'Ảnh này đã bị xóa.');
+      return json(a);
+    }
+    case 'DELETE assets/:id': {
+      const a = await env.DB.prepare('SELECT * FROM assets WHERE id=?').bind(id).first();
+      if (!a) throw new Fail(404, 'Ảnh này đã bị xóa.');
+      if (a.created_by !== me.email) ownerOnly(me);
+      if (a.job) throw new Fail(400, 'Đây là kết quả của một lần chạy. Mở kết quả đó rồi bấm Xóa.');
+      const like = `%${id}%`;
+      if (await env.DB.prepare(`SELECT 1 FROM jobs WHERE status IN ('running','saving','sending') AND inputs LIKE ? LIMIT 1`).bind(like).first()) throw new Fail(409, 'Có tác vụ đang dùng ảnh này. Chờ xong rồi xóa.');
+      const board = await env.DB.prepare('SELECT title FROM boards WHERE data LIKE ? LIMIT 1').bind(like).first();
+      if (board) throw new Fail(409, `Kịch bản “${board.title}” đang dùng ảnh này. Đổi ảnh trong kịch bản trước.`);
+      await wipe(env, [id]);
+      await env.DB.prepare('DELETE FROM assets WHERE id=?').bind(id).run();
+      return json({ ok: true });
+    }
+    case 'GET storage': return json({ used: (await env.DB.prepare('SELECT COALESCE(SUM(size),0) s FROM assets').first()).s, limit: env.FILES_KV ? 1e9 : null });
+
+    case 'DELETE projects/:id': {
+      // Xóa từng đợt nhỏ, giao diện gọi lại cho tới khi hết. Đứt giữa chừng thì gọi lại để xóa tiếp.
+      ownerOnly(me); await project(env, id);
+      if (await env.DB.prepare(`SELECT 1 FROM jobs WHERE project=? AND status IN ('running','saving','sending') LIMIT 1`).bind(id).first()) throw new Fail(409, 'Dự án còn tác vụ đang chạy. Chờ xong rồi xóa.');
+      const { results } = await env.DB.prepare('SELECT id FROM assets WHERE project=? LIMIT 10').bind(id).all(), ids = results.map((r) => r.id);
+      if (ids.length) {
+        await wipe(env, ids);
+        await env.DB.prepare(`DELETE FROM assets WHERE id IN (${ids.map(() => '?').join()})`).bind(...ids).run();
+      }
+      const left = (await env.DB.prepare('SELECT COUNT(*) n FROM assets WHERE project=?').bind(id).first()).n;
+      // Giữ dòng chi phí để ngân sách tháng vẫn đúng.
+      if (!left) await env.DB.batch([
+        env.DB.prepare(`UPDATE jobs SET kind='text', inputs='[]', outputs='[]', params='{}' WHERE project=?`).bind(id),
+        env.DB.prepare('DELETE FROM boards WHERE project=?').bind(id),
+        env.DB.prepare('DELETE FROM projects WHERE id=?').bind(id),
+      ]);
+      return json({ left });
+    }
 
     case 'GET files/:id': {
       const a = await env.DB.prepare('SELECT * FROM assets WHERE id=?').bind(id).first();
@@ -554,7 +600,7 @@ async function api(request, env, me, url) {
       if (j.status === 'running') throw new Fail(409, 'Tác vụ đang chạy, chờ xong rồi xóa.');
       const used = await env.DB.prepare(`SELECT 1 FROM jobs WHERE status IN ('sending') AND project=? LIMIT 1`).bind(j.project).first();
       if (used) throw new Fail(409, 'Có tác vụ đang gửi ảnh. Thử lại sau vài giây.');
-      await Promise.all(j.outputs.flatMap((o) => [o, o + '.s', o + '.m']).map((k) => env.FILES.delete(k)));
+      await wipe(env, j.outputs);
       // Giữ dòng chi phí để ngân sách tháng vẫn đúng.
       await env.DB.batch([
         env.DB.prepare('DELETE FROM assets WHERE job=?').bind(id),

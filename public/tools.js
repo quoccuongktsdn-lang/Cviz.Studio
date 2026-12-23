@@ -98,7 +98,7 @@ export const EXTRA = {
   },
   edit: {
     title: 'Sửa theo vùng', drop: 'Thả ảnh cần sửa vào đây', refs: true, noAI: true, region: true,
-    hint: 'Kéo chuột trên ảnh để khoanh vùng, rồi ghi điều cần sửa. Phần ngoài vùng khoanh được giữ nguyên từng điểm ảnh khi ghép lại.',
+    hint: 'Kéo chuột trên ảnh để khoanh vùng, rồi ghi điều cần sửa. Khi ghép lại, phần ngoài vùng khoanh giữ nguyên từng điểm ảnh, trừ một viền mỏng để hòa mép.',
     head: 'Edit image 1 as described below.', tail: KEEP,
     refTitle: 'Ảnh tham khảo', refLine: 'visual references for the requested change', refNote: 'Không bắt buộc. Ảnh cho AI thấy thứ bạn muốn.',
     selects: [['do', 'Loại chỉnh sửa', [['change', 'Sửa theo mô tả', ''], ['remove', 'Xóa đồ vật', 'Remove the described object completely and rebuild what is behind it.'], ['fix', 'Sửa lỗi render', 'Repair distorted, broken or blurry details so they look physically correct.'], ['text', 'Đổi chữ', 'Replace the lettering exactly as described, matching the original font, size, perspective and material.'], ['paint', 'Đổi màu', 'Change only the colour as described and keep texture, shading and reflections.']]]],

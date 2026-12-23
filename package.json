@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev -c wrangler.dev.jsonc",
+    "dev:mock": "wrangler dev -c wrangler.mock.jsonc --port 8788 --persist-to .wrangler/mock",
+    "test": "node --test test/*.test.mjs",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
