@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "cviz-render",
+  "name": "cviz-render-app",
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
   // Chạy ở địa chỉ miễn phí của Cloudflare trước. Muốn dùng render.cvizstudio.com thì thêm tên miền trong bảng điều khiển.
