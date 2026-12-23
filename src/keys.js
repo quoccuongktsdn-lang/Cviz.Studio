@@ -1,8 +1,15 @@
-// Khóa API được mã hóa AES-GCM trước khi ghi vào kho dữ liệu. MASTER_KEY nằm riêng trong Cloudflare, do bộ cài tạo.
+// Khóa API được mã hóa AES-GCM trước khi ghi vào kho dữ liệu. Chìa mã hóa nằm riêng, xem hàm master.
 const enc = new TextEncoder();
+// Chìa mã hóa: dùng biến bí mật MASTER_KEY nếu có. Nếu không, app tự tạo một chìa ngẫu nhiên và cất ở kho file, tách khỏi nơi chứa khóa đã mã hóa.
+const SLOT = 'system/master-key';
 async function master(env) {
-  if (!env.MASTER_KEY) throw new Error('MASTER_KEY');
-  return crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', enc.encode(env.MASTER_KEY)), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  let k = env.MASTER_KEY;
+  if (!k) {
+    const o = await env.FILES.get(SLOT);
+    if (o) k = new TextDecoder().decode(await o.arrayBuffer());
+    else { k = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64'); await env.FILES.put(SLOT, enc.encode(k)); }
+  }
+  return crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', enc.encode(k)), 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 export async function saveKey(env, provider, key, by) {
   const iv = crypto.getRandomValues(new Uint8Array(12));

@@ -550,7 +550,6 @@ async function api(request, env, me, url) {
       if (!PROVIDERS[id]) throw new Fail(400, 'Không có nhà cung cấp này.');
       const key = str((await body()).key, 400).trim();
       if (key.length < 10 || /[^\x21-\x7e]/.test(key)) throw new Fail(400, 'Khóa chưa đúng. Sao chép lại toàn bộ khóa rồi dán vào.');
-      if (!env.MASTER_KEY) throw new Fail(500, 'Chưa có MASTER_KEY. Thêm biến bí mật này trong phần Settings của app trên Cloudflare rồi thử lại.');
       await testKey(env, id, key);
       await saveKey(env, id, key, me.email);
       return json({ ok: true });
