@@ -12,7 +12,7 @@ const TARGET = {
 export function analyzePrompt({ target, nMain, nRefs, notes, options }) {
   return {
     system: BASE,
-    prompt: `Images are given in order. ${nMain ? `Image 1 is the SOURCE: ${TARGET[target]}. Its geometry is the truth.` : ''}
+    prompt: `Images are given in order. ${nMain ? `Image 1 is the SOURCE: ${TARGET[target] || `an architectural image. Task: ${target}`}. Its geometry is the truth.` : ''}
 ${nRefs ? `${nMain ? `Images 2 to ${nRefs + 1}` : 'All images'} are STYLE REFERENCES: take mood, light, materials, colour and photographic treatment from them, not their building or layout.` : ''}
 Options chosen by the artist: ${JSON.stringify(options || {})}
 Artist notes (may be Vietnamese): ${JSON.stringify(notes || '')}

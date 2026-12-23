@@ -28,5 +28,9 @@ export async function samples() {
     const box = (x, y, w, h) => g.strokeRect(x, y, w, h); box(780, 150, 200, 180); box(800, 160, 70, 40); box(890, 160, 70, 40); box(150, 160, 190, 180); box(165, 170, 160, 40); box(160, 560, 90, 180); box(290, 610, 110, 80); box(850, 560, 170, 100); [870, 930, 985].forEach((x) => { box(x, 520, 30, 30); box(x, 672, 30, 30); }); box(490, 140, 120, 60); box(500, 230, 60, 80);
     g.fillStyle = '#111'; g.font = '24px sans-serif'; [['Phòng ngủ 1', 740, 420], ['Phòng ngủ 2', 190, 420], ['WC', 530, 400], ['Phòng khách', 430, 720], ['Bếp, ăn', 760, 740]].forEach(([t, x, y]) => g.fillText(t, x, y));
   };
-  return { sketch: await make(1200, 800, (g) => house(g, true)), screenshot: await make(1200, 800, (g) => house(g, false)), space: await make(1200, 800, room), floorplan: await make(1200, 900, plan) };
+  const brick = (g, w, h) => {
+    g.fillStyle = '#b9b3a8'; g.fillRect(0, 0, w, h); let n = 7; const rnd = () => (n = (n * 16807) % 2147483647) / 2147483647;
+    for (let y = 0, r = 0; y < h; y += 75, r++) for (let x = -(r % 2) * 100; x < w; x += 200) { const k = rnd() * 40 - 20; g.fillStyle = `rgb(${158 + k},${84 + k * 0.7},${62 + k * 0.6})`; g.fillRect(x + 5, y + 5, 190, 65); }
+  };
+  return { texture: await make(900, 900, brick), sketch: await make(1200, 800, (g) => house(g, true)), screenshot: await make(1200, 800, (g) => house(g, false)), space: await make(1200, 800, room), floorplan: await make(1200, 900, plan) };
 }

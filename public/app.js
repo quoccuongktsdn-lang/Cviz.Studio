@@ -1,5 +1,5 @@
-import { IMAGE_MODELS, VIDEO_MODELS, ASPECTS, MAX_REFS, LLMS, FREE_UNITS, PROVIDERS, estimate, kleinSize } from './models.js';
-import { MODE_INFO, buildPrompt, CAMERAS, buildMotion } from './prompts.js';
+import { IMAGE_MODELS, VIDEO_MODELS, MESH_MODELS, TABLE, ASPECTS, MAX_REFS, LLMS, FREE_UNITS, PROVIDERS, estimate, kleinSize } from './models.js';
+import { MODE_INFO, GROUPS, multiItems, buildPrompt, buildSync, CAMERAS, EFFECTS, buildMotion } from './prompts.js';
 import { samples } from './samples.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -24,16 +24,18 @@ const store = { get(k) { try { return localStorage.getItem(k); } catch { return 
 
 const S = { me: null, projects: [], pid: null, tab: 'screenshot', jobs: [], assets: [], boards: [], boardId: null, modes: {} };
 const TABS = [
-  ['Ảnh'], ['sketch', 'Sketch'], ['screenshot', 'Screenshot 3D'], ['space', 'Không gian trống'], ['floorplan', 'Mặt bằng 3D'],
+  ...GROUPS.flatMap(([g, ks]) => [[g], ...ks.map((k) => [k, MODE_INFO[k]?.title || { sync: 'Đồng bộ nhiều ảnh', model3d: 'Ảnh thành 3D' }[k]])]),
   ['Video'], ['board', 'Kịch bản video'], ['video', 'Video từ ảnh'],
   ['Dự án'], ['analyze', 'Phân tích ảnh'], ['library', 'Thư viện'], ['Quản lý', '', true], ['keys', 'Model và khóa API', true], ['members', 'Thành viên', true],
 ];
-const nameOf = (m) => (IMAGE_MODELS[m] || VIDEO_MODELS[m])?.name || m;
+const nameOf = (m) => (IMAGE_MODELS[m] || VIDEO_MODELS[m] || MESH_MODELS[m])?.name || m;
 
 function freshModes() {
   const m = {};
-  for (const [k, info] of Object.entries(MODE_INFO)) m[k] = { main: null, refs: [], opts: Object.fromEntries(info.selects.map((s) => [s[0], s[2][0][0]])), prompt: '', dirty: false, models: ['klein4'], resolution: '1K', count: 1, aspect: 'auto', sel: null };
-  m.video = { main: null, end: null, model: 'pan', resolution: '1080p', duration: 5, audio: false, camera: 'auto', notes: '', prompt: '', dirty: false, sel: null };
+  for (const [k, info] of Object.entries(MODE_INFO)) m[k] = { main: null, refs: [], opts: Object.fromEntries(info.selects.map((s) => [s[0], s[2][0][0]])), prompt: '', dirty: false, models: ['klein4'], resolution: info.resolution || '1K', count: 1, aspect: info.aspect || 'auto', sel: null, slots: {}, multi: [...(info.multi?.def || [])], region: null };
+  m.sync = { hero: null, images: [], kind: 'raw', notes: '', model: 'klein9', resolution: '1K' };
+  m.model3d = { main: null, model: 'trellis', resolution: '1024', sel: null };
+  m.video = { main: null, end: null, model: 'pan', resolution: '1080p', duration: 5, audio: false, camera: 'auto', effect: 'none', notes: '', prompt: '', dirty: false, sel: null };
   m.analyze = { refs: [], notes: '', result: null };
   m.board = { images: [], brief: '', audience: '', seconds: 30, aspect: '16:9', model: 'pan', resolution: '1080p' };
   return m;
@@ -69,7 +71,7 @@ function ask(title, content, ok, big) {
     dlg.showModal();
   });
 }
-const confirmCost = (title, est, detail) => ask(title, h('div', {}, h('p', {}, detail), h('p', { style: 'margin-top:10px;font-size:18px' }, 'Chi phí ước tính ', h('strong', {}, usd(est))), h('p', { class: 'note', style: 'margin-top:6px' }, `Tháng này team đã dùng ${usd(S.me.spent)} trên trần ${usd(S.me.budget)}.`)), 'Chạy video');
+const confirmCost = (title, est, detail, ok = 'Chạy video') => ask(title, h('div', {}, h('p', {}, detail), h('p', { style: 'margin-top:10px;font-size:18px' }, 'Chi phí ước tính ', h('strong', {}, usd(est))), h('p', { class: 'note', style: 'margin-top:6px' }, `Tháng này team đã dùng ${usd(S.me.spent)} trên trần ${usd(S.me.budget)}.`)), ok);
 
 async function pickFromLibrary(max) {
   const imgs = S.assets.filter((a) => a.type.startsWith('image/'));
@@ -127,13 +129,13 @@ const chooseFiles = (multiple) => new Promise((res) => { const i = h('input', { 
 
 async function takeMain(files) {
   const m = S.modes[S.tab], tab = S.tab;
-  if (tab === 'analyze' || tab === 'board') return addMany(files);
+  if (tab === 'analyze' || tab === 'board' || tab === 'sync') return addMany(files);
   if (!files[0] || !m || !('main' in m)) return;
   toast('Đang tải ảnh lên…');
-  try { m.main = await upload(files[0]); m.sel = null; if (S.tab === tab) draw(); } catch (e) { toast(e.message, true); }
+  try { m.main = await upload(files[0]); m.sel = null; m.region = null; if (S.tab === tab) draw(); } catch (e) { toast(e.message, true); }
 }
 async function addMany(files) {
-  const tab = S.tab, m = S.modes[tab], list = tab === 'board' ? m.images : m.refs, max = tab === 'board' ? 12 : MAX_REFS;
+  const tab = S.tab, m = S.modes[tab], list = m.images || m.refs, max = m.images ? 12 : MAX_REFS;
   for (const f of files) {
     if (list.length >= max) { toast(`Tối đa ${max} ảnh.`, true); break; }
     try { list.push(await upload(f)); } catch (e) { toast(e.message, true); }
@@ -169,7 +171,14 @@ function drawTop() {
   const s = $('select', top); if (s) s.setAttribute('aria-label', 'Dự án');
 }
 function drawRail() {
-  rail.replaceChildren(...TABS.filter((t) => !t[2] || S.me.owner).map(([k, t]) => t ? h('button', { 'aria-current': S.tab === k && 'page', onclick: () => { S.tab = k; store.set('cviz-tab', k); drawRail(); draw(); } }, t) : h('h2', {}, k)));
+  const go = (k) => { S.tab = k; store.set('cviz-tab', k); drawRail(); draw(); }, groups = [];
+  for (const t of TABS) if (!t[2] || S.me.owner) { if (t[1]) groups.at(-1)[1].push(t); else groups.push([t[0], []]); }
+  const y = rail.scrollTop, open = new Set((store.get('cviz-open') || 'Render,Chỉnh sửa,Video').split(','));
+  // Màn hình hẹp dùng một danh sách chọn, màn hình rộng dùng các nhóm đóng mở được.
+  rail.replaceChildren(
+    h('select', { 'aria-label': 'Chọn chức năng', onchange: (e) => go(e.target.value) }, groups.map(([g, ts]) => h('optgroup', { label: g }, ts.map(([k, t]) => h('option', { value: k, selected: S.tab === k }, t))))),
+    ...groups.map(([g, ts]) => { const here = ts.some((t) => t[0] === S.tab); return h('details', { open: here || open.has(g), ontoggle: (e) => { e.target.open ? open.add(g) : open.delete(g); store.set('cviz-open', [...open].join(',')); } }, h('summary', {}, g), ts.map(([k, t]) => h('button', { 'aria-current': S.tab === k && 'page', onclick: () => go(k) }, t))); }));
+  rail.scrollTop = y;
 }
 
 // ---------- Viewport ----------
@@ -177,7 +186,7 @@ const jobsHere = () => S.jobs.filter((j) => j.mode === S.tab);
 function findOutput(m) { for (const j of S.jobs) if (j.outputs.includes(m.sel)) return j; }
 function drawView() {
   const tab = S.tab, m = S.modes[tab], isVid = tab === 'video';
-  const info = isVid ? { title: 'Video từ ảnh', drop: 'Thả ảnh đầu của đoạn video vào đây', hint: 'Dùng ảnh render đã ưng ý để hình khối trong video đúng ngay từ đầu.' } : MODE_INFO[tab];
+  const info = tab === 'model3d' ? { title: 'Ảnh thành 3D', drop: 'Thả ảnh một món đồ hoặc một công trình vào đây', hint: 'Ảnh rõ, thấy trọn một vật thể, nền đơn giản sẽ cho khối đẹp nhất. Kết quả là file GLB, mở được trong Blender và nhập vào 3ds Max, SketchUp.' } : isVid ? { title: 'Video từ ảnh', drop: 'Thả ảnh đầu của đoạn video vào đây', hint: 'Dùng ảnh render đã ưng ý để hình khối trong video đúng ngay từ đầu.' } : MODE_INFO[tab];
   const job = m.sel && findOutput(m);
   const running = jobsHere().filter((j) => j.status === 'running');
   const vp = h('div', { class: 'vp' });
@@ -185,7 +194,8 @@ function drawView() {
   vp.append(h('span', { class: 'vplabel' }, lab));
   if (job) {
     const src = file(m.sel);
-    if (job.kind === 'video') vp.append(h('div', { class: 'stage' }, h('video', { src, controls: true, loop: true, autoplay: true, muted: true, playsInline: true })));
+    if (job.kind === 'model') { import('./model-viewer.min.js').catch(() => toast('Không mở được khung xem 3D.', true)); vp.append(h('div', { class: 'stage' }, h('model-viewer', { src, 'camera-controls': '', 'auto-rotate': '', 'shadow-intensity': '1', style: 'width:100%;height:100%' }))); }
+    else if (job.kind === 'video') vp.append(h('div', { class: 'stage' }, h('video', { src, controls: true, loop: true, autoplay: true, muted: true, playsInline: true })));
     else {
       const base = job.inputs[0], img = h('img', { src, alt: 'Kết quả render' });
       const stage = h('div', { class: 'stage' }, img);
@@ -194,7 +204,7 @@ function drawView() {
       const setup = () => {
         if (!img.naturalWidth || !orig.naturalWidth || !stage.isConnected) return;
         const ra = img.naturalWidth / img.naturalHeight, rb = orig.naturalWidth / orig.naturalHeight;
-        if (Math.abs(ra / rb - 1) < 0.03 && tab !== 'floorplan') {
+        if (Math.abs(ra / rb - 1) < 0.03 && !['floorplan', 'texture', 'kitchen', 'roomplan', 'master', 'angles', 'story', 'sample', 'sheet'].includes(tab)) {
           const c = h('div', { class: 'cmp', style: '--x:50%' }, h('img', { src, alt: 'Kết quả render' }), orig, h('input', { type: 'range', min: 0, max: 100, step: 0.1, value: 50, 'aria-label': 'So sánh ảnh gốc và kết quả', oninput: (e) => c.style.setProperty('--x', e.target.value + '%') }), h('hr'));
           stage.replaceChildren(c);
         }
@@ -202,7 +212,7 @@ function drawView() {
       img.onload = setup; orig.onload = setup;
       vp.append(stage);
     }
-  } else if (m.main) vp.append(h('div', { class: 'stage' }, h('img', { src: file(m.main.id), alt: 'Ảnh gốc' })));
+  } else if (m.main) { const im = h('img', { src: file(m.main.id), alt: 'Ảnh gốc' }), st = h('div', { class: 'stage' }, im); vp.append(st); if (info.region) regionTool(st, im, m); }
   else vp.append(h('div', { class: 'drop' }, h('h1', {}, info.drop), h('p', { class: 'note' }, info.hint), h('div', { class: 'row' },
     h('button', { class: 'btn go', onclick: act('', async () => { const f = await chooseFiles(); if (f.length) await takeMain(f); }) }, 'Chọn ảnh'),
     h('button', { class: 'btn', onclick: act('', async () => { const [a] = await pickFromLibrary(1); if (a) { m.main = a; draw(); } }) }, 'Từ thư viện'))));
@@ -210,22 +220,27 @@ function drawView() {
 
   const tools = h('div', { class: 'tools' });
   if (job) {
-    const a = S.assets.find((x) => x.id === m.sel) || { id: m.sel, name: 'ket-qua', type: job.kind === 'video' ? 'video/mp4' : 'image/png' };
+    const a = S.assets.find((x) => x.id === m.sel) || { id: m.sel, name: 'ket-qua', type: job.kind === 'video' ? 'video/mp4' : job.kind === 'model' ? 'model/gltf-binary' : 'image/png' };
     tools.append(h('a', { class: 'btn', href: file(m.sel) + '?dl' }, 'Tải về'));
+    if (tab === 'texture') tools.append(h('button', { class: 'btn go', onclick: act('Đang tạo map…', () => makeMaps(a, m.opts.mat)) }, 'Tạo bộ map PBR'));
+    if (job.params.region) tools.append(h('button', { class: 'btn go', onclick: act('Đang ghép…', () => pasteBack(job, m)) }, 'Ghép vào ảnh gốc'));
+    if (job.params.grid) tools.append(h('button', { class: 'btn go', onclick: act('Đang tách…', () => splitGrid(a, job.params.grid)) }, 'Tách ô'));
+    if (tab === 'pano') tools.append(h('button', { class: 'btn go', onclick: act('Đang mở…', async () => { const { panoView } = await import('./pano.js'); $('.stage')?.replaceChildren(await panoView(file(m.sel))); }) }, 'Xem 360'));
     if (job.kind === 'image') tools.append(
-      h('button', { class: 'btn', onclick: () => { m.main = a; m.sel = null; m.refs = []; draw(); toast('Đã đặt kết quả làm ảnh gốc. Ghi điều cần sửa ở ô Yêu cầu thêm.'); } }, 'Dùng làm ảnh gốc'),
+      h('button', { class: 'btn', onclick: () => { m.main = a; m.sel = null; m.refs = []; m.region = null; draw(); toast('Đã đặt kết quả làm ảnh gốc. Ghi điều cần sửa ở ô Yêu cầu thêm.'); } }, 'Dùng làm ảnh gốc'),
       h('button', { class: 'btn', onclick: () => { S.modes.video.main = a; S.modes.video.sel = null; S.tab = 'video'; drawRail(); draw(); } }, 'Làm video'),
       h('button', { class: 'btn', onclick: () => { if (S.modes.board.images.length < 12) S.modes.board.images.push(a); toast('Đã thêm vào danh sách ảnh của Kịch bản video.'); } }, 'Thêm vào kịch bản'));
-    tools.append(h('button', { class: 'btn', onclick: () => ask('Prompt đã dùng', h('textarea', { class: 'long', readOnly: true, value: job.params.prompt, 'aria-label': 'Prompt' }), 'Dùng lại prompt này').then((ok) => { if (ok) { m.prompt = job.params.prompt; m.dirty = true; draw(); } }) }, 'Xem prompt'));
+    if (job.kind !== 'model') tools.append(h('button', { class: 'btn', onclick: () => ask('Prompt đã dùng', h('textarea', { class: 'long', readOnly: true, value: job.params.prompt, 'aria-label': 'Prompt' }), 'Dùng lại prompt này').then((ok) => { if (ok) { m.prompt = job.params.prompt; m.dirty = true; draw(); } }) }, 'Xem prompt'));
     if (job.by === S.me.email || S.me.owner) tools.append(h('button', { class: 'btn', onclick: () => removeJob(job) }, 'Xóa'));
     tools.append(h('span', { class: 'note', style: 'align-self:center' }, `${money(job.cost ?? job.est)}${job.cost == null && job.est > 0 ? ' (ước tính)' : ''}, ${job.by.split('@')[0]}, ${when(job.at)}`));
-  } else if (m.main) tools.append(h('button', { class: 'btn', onclick: () => { m.main = null; draw(); } }, 'Đổi ảnh gốc'));
+  } else if (m.main) tools.append(h('button', { class: 'btn', onclick: () => { m.main = null; m.region = null; draw(); } }, 'Đổi ảnh gốc'), info.region && m.region ? h('button', { class: 'btn', onclick: () => { m.region = null; drawView(); } }, 'Bỏ khoanh vùng') : '', info.region ? h('span', { class: 'note', style: 'align-self:center' }, m.region ? 'AI chỉ sửa trong khung. Kéo lại để đổi vùng.' : 'Kéo chuột trên ảnh để khoanh vùng, không bắt buộc.') : '');
 
   const strip = h('div', { class: 'strip' }, jobsHere().map((j) => j.status === 'done'
-    ? j.outputs.map((o) => h('button', { class: 'shot', 'aria-pressed': String(m.sel === o), 'aria-label': `Mở kết quả ${nameOf(j.model)} ${when(j.at)}`, onclick: () => { m.sel = o; keepScroll(drawView); } }, h('span', { class: 'im' }, j.kind === 'video' ? h('video', { src: file(o) + '#t=0.1', preload: 'metadata', muted: true }) : h('img', { src: file(o), alt: '', loading: 'lazy' })), h('small', {}, nameOf(j.model))))
-    : h('button', { class: 'shot', onclick: () => j.status === 'failed' && showFail(j) }, h('span', { class: 'im ' + (j.status === 'running' ? 'run' : 'err') }, j.status === 'running' ? 'Đang chạy' : 'Bị lỗi, xem lý do'), h('small', {}, nameOf(j.model)))));
+    ? j.outputs.map((o) => h('button', { class: 'shot', 'aria-pressed': String(m.sel === o), 'aria-label': `Mở kết quả ${nameOf(j.model)} ${when(j.at)}`, onclick: () => { m.sel = o; keepScroll(drawView); } }, h('span', { class: 'im' }, pic(o, j.kind)), h('small', {}, j.params.label || nameOf(j.model))))
+    : h('button', { class: 'shot', onclick: () => j.status === 'failed' && showFail(j) }, h('span', { class: 'im ' + (j.status === 'running' ? 'run' : 'err') }, j.status === 'running' ? 'Đang chạy' : 'Bị lỗi, xem lý do'), h('small', {}, j.params.label || nameOf(j.model)))));
   main.replaceChildren(vp, tools, strip);
 }
+const pic = (id, kind) => (kind === 'video' ? h('video', { src: file(id) + '#t=0.1', preload: 'metadata', muted: true }) : kind === 'model' ? 'Mô hình 3D' : h('img', { src: file(id), alt: '', loading: 'lazy' }));
 const keepScroll = (fn) => { const x = $('.strip')?.scrollLeft; fn(); const s = $('.strip'); if (s) s.scrollLeft = x; };
 const showFail = (j) => ask('Tác vụ bị lỗi', h('div', {}, h('p', {}, j.error), h('p', { class: 'note', style: 'margin-top:8px' }, 'Tác vụ lỗi không tính vào ngân sách trong app.')), 'Xóa khỏi danh sách').then((ok) => ok && removeJob(j, true));
 async function removeJob(j, sure) {
@@ -238,24 +253,34 @@ function drawImagePanel() {
   const tab = S.tab, m = S.modes[tab], info = MODE_INFO[tab];
   const box = h('textarea', { class: 'long', value: m.prompt, 'aria-label': 'Prompt gửi cho model', oninput: () => { m.prompt = box.value; m.dirty = true; state.hidden = false; } });
   const state = h('div', { class: 'note', hidden: !m.dirty }, 'Prompt đã sửa tay nên các lựa chọn ở trên không còn tự cập nhật vào đây. ', h('button', { class: 'link', onclick: () => { m.dirty = false; sync(); } }, 'Dựng lại từ lựa chọn'));
-  const sync = () => { if (!m.dirty) box.value = m.prompt = buildPrompt(tab, m.opts, m.refs.length); state.hidden = !m.dirty; foot(); };
-  const total = () => m.models.reduce((s, k) => s + (estimate('image', k, m) || 0), 0);
+  const sync = () => { if (!m.dirty) box.value = m.prompt = buildPrompt(tab, m.opts, m.refs.length, slots()); state.hidden = !m.dirty; foot(); };
+  const slots = () => (info.slots || []).filter((s) => m.slots[s[0]]).map((s) => s[0]);
+  const extra = () => [...slots().map((k) => m.slots[k].id), ...m.refs.map((r) => r.id)];
+  // Mỗi mục được đánh dấu là một lần chạy riêng với thêm một dòng lệnh.
+  const runs = () => { const on = multiItems(info).filter((x) => m.multi.includes(x[0])); return on.length ? on.map((x) => ({ label: x[1], line: '\n' + info.multi.line + x[2] + '.' })) : [{ line: '' }]; };
+  const total = () => m.models.reduce((s, k) => s + (estimate('image', k, m) || 0), 0) * runs().length;
   const est = h('strong'), go = h('button', { class: 'btn go', onclick: act('Đang gửi…', async () => {
     const ms = m.models.filter((k) => IMAGE_MODELS[k].price[m.resolution] !== undefined);
-    if (ms.some((k) => IMAGE_MODELS[k].provider === 'cf')) await smallCopies([m.main.id, ...m.refs.map((r) => r.id)], 's');
-    const rs = await Promise.allSettled(ms.map((model) => api('POST', 'jobs', { project: S.pid, kind: 'image', mode: tab, model, inputs: [m.main.id, ...m.refs.map((r) => r.id)], params: { prompt: m.prompt, resolution: m.resolution, count: m.count, aspect: m.aspect } })));
+    if (info.must && !m.opts[info.must]?.trim()) throw new Error(`Điền ô ${info.fields.find((x) => x[0] === info.must)[1]} trước khi chạy.`);
+    if (total() >= 0.5 && !(await confirmCost('Chạy loạt ảnh này?', total(), `${runs().length * ms.length * m.count} ảnh, ${m.resolution}.`, 'Chạy'))) return;
+    const cut = info.region && m.region ? await cropRegion(m) : null, first = cut ? cut.asset.id : m.main.id;
+    const inputs = [first, ...extra()];
+    if (ms.some((k) => IMAGE_MODELS[k].provider === 'cf')) await smallCopies(inputs, 's');
+    const rs = await Promise.allSettled(runs().flatMap((r) => ms.map((model) => api('POST', 'jobs', { project: S.pid, kind: 'image', mode: tab, model, inputs, params: { prompt: m.prompt + r.line, resolution: m.resolution, count: m.count, aspect: cut ? 'auto' : m.aspect, label: r.label, region: cut?.region, grid: tab === 'story' ? +m.opts.grid : undefined } }))));
     rs.forEach((r) => (r.status === 'fulfilled' ? S.jobs.unshift(r.value) : toast(r.reason.message, true)));
     await refreshMe(); if (S.tab === tab) drawView();
   }) }, 'Render');
   const foot = () => {
     est.textContent = money(total());
     const used = m.models.filter((k) => IMAGE_MODELS[k].price[m.resolution] !== undefined), none = !used.length;
-    const many = used.some((k) => IMAGE_MODELS[k].maxInputs && m.refs.length + 1 > IMAGE_MODELS[k].maxInputs);
+    const many = used.some((k) => IMAGE_MODELS[k].maxInputs && extra().length + 1 > IMAGE_MODELS[k].maxInputs), n = runs().length;
+    const lack = (info.slots || []).find((s) => s[3] && !m.slots[s[0]]), pick = info.multi?.need && !m.multi.length;
+    go.textContent = n > 1 ? `Render ${n} phương án` : 'Render';
     const sz = kleinSize(m.resolution, m.aspect === 'auto' ? (m.main?.w || 1) / (m.main?.h || 1) : m.aspect.split(':').reduce((a, b) => a / b));
-    const need = used.reduce((s, k) => s + (IMAGE_MODELS[k].units?.(sz.width, sz.height, 1 + m.refs.length) || 0) * m.count, 0), left = Math.max(0, FREE_UNITS - S.me.units);
+    const need = used.reduce((s, k) => s + (IMAGE_MODELS[k].units?.(sz.width, sz.height, 1 + extra().length) || 0) * m.count * n, 0), left = Math.max(0, FREE_UNITS - S.me.units);
     quota.hidden = !need; quota.textContent = `Lượt miễn phí hôm nay còn đủ khoảng ${Math.floor(left / (need || 1))} lần chạy như thế này.`;
-    go.disabled = !m.main || none || many || !m.prompt.trim();
-    why.textContent = !m.main ? 'Thêm ảnh gốc để bắt đầu.' : none ? 'Chọn ít nhất một model hỗ trợ độ phân giải này.' : many ? 'Model miễn phí nhận tối đa 3 ảnh tham khảo. Bỏ bớt ảnh hoặc bỏ chọn model đó.' : '';
+    go.disabled = !m.main || none || many || !!lack || pick || !m.prompt.trim();
+    why.textContent = !m.main ? 'Thêm ảnh gốc để bắt đầu.' : lack ? `Thêm ${lack[1].toLowerCase()}.` : pick ? `Đánh dấu ít nhất một mục ở ${info.multi.label}.` : none ? 'Chọn ít nhất một model hỗ trợ độ phân giải này.' : many ? 'Model miễn phí nhận tối đa 4 ảnh tính cả ảnh gốc. Bỏ bớt ảnh hoặc bỏ chọn model đó.' : '';
     why.hidden = !why.textContent;
   };
   const why = h('div', { class: 'note' }), quota = h('div', { class: 'note' });
@@ -268,16 +293,17 @@ function drawImagePanel() {
       drawModels(); foot();
     } }), h('span', {}, x.name), h('small', {}, !ok ? `Không hỗ trợ ${m.resolution}.` : `${x.note}.${p ? ` Khoảng ${usd(p)} mỗi ảnh.` : ''}${PROVIDERS[x.provider] && !S.me.has[x.provider] ? ` Cần khóa ${PROVIDERS[x.provider].name}.` : ''}`));
   };
-  const drawModels = () => models.replaceChildren(...[['Miễn phí', true], ['Trả phí', false]].flatMap(([t, f]) => [h('span', { class: 'lab' }, t), ...Object.entries(IMAGE_MODELS).filter(([, x]) => !!x.free === f).map(modelRow)]));
+  const drawModels = () => models.replaceChildren(...[['Miễn phí', true], ['Trả phí', false]].flatMap(([t, f]) => [h('span', { class: 'lab' }, t), ...Object.entries(IMAGE_MODELS).filter(([k, x]) => !!x.free === f && (info.models ? info.models.includes(k) : !x.only)).map(modelRow)]));
   const opt = (k) => (v) => { m.opts[k] = v; sync(); };
   const text = (k, ph) => h('textarea', { rows: 2, value: m.opts[k] || '', placeholder: ph, oninput: (e) => opt(k)(e.target.value) });
   panel.replaceChildren(
     h('div', { class: 'scroll' },
+      info.slots && roll('Ảnh cần thêm', true, info.slots.map(([k, l]) => imageSlot(l, m.slots[k] ? [m.slots[k]] : [], 1, (x) => { m.slots[k] = x[0]; if (!m.dirty) m.prompt = buildPrompt(tab, m.opts, m.refs.length, slots()); drawImagePanel(); }))),
+      info.multi && roll(info.multi.label, true, h('p', { class: 'note' }, 'Mỗi mục đánh dấu ra một ảnh riêng.'), info.multi.groups.map(([g, list]) => h('fieldset', { class: 'ticks' }, h('legend', {}, g), list.map(([k, l]) => h('label', {}, h('input', { type: 'checkbox', checked: m.multi.includes(k), onchange: (e) => { m.multi = e.target.checked ? [...m.multi, k] : m.multi.filter((x) => x !== k); foot(); } }), l))))),
       roll('Lựa chọn', true, info.selects.map(([k, label, list]) => field(label, select(list, m.opts[k], opt(k)))),
-        field('Vật liệu cụ thể', text('materials', 'Ví dụ: sàn gỗ sồi xương cá, tường vữa vôi trắng ngà')),
-        field('Yêu cầu thêm', text('notes', 'Ví dụ: thêm cây bàng Đài Loan bên trái, xe hơi màu trắng'))),
-      roll('Ảnh tham khảo phong cách', m.refs.length > 0, imageSlot('', m.refs, MAX_REFS, (l) => { m.refs = l; if (!m.dirty) m.prompt = buildPrompt(tab, m.opts, l.length); drawImagePanel(); }), h('p', { class: 'note' }, 'AI chỉ lấy vật liệu, màu và không khí từ các ảnh này.')),
-      roll('Prompt', true, h('button', { class: 'btn', disabled: !m.main && !m.refs.length, onclick: act('AI đang đọc ảnh…', async () => {
+        (info.fields || [['materials', 'Vật liệu cụ thể', 'Ví dụ: sàn gỗ sồi xương cá, tường vữa vôi trắng ngà'], ['notes', 'Yêu cầu thêm', 'Ví dụ: thêm cây bàng Đài Loan bên trái, xe hơi màu trắng']]).map(([k, l, ph]) => field(l, text(k, ph)))),
+      info.refs && roll(info.refTitle || 'Ảnh tham khảo phong cách', m.refs.length > 0 || !!info.refTitle, imageSlot('', m.refs, MAX_REFS - (info.slots?.length || 0), (l) => { m.refs = l; if (!m.dirty) m.prompt = buildPrompt(tab, m.opts, l.length, slots()); drawImagePanel(); }), h('p', { class: 'note' }, info.refNote || 'AI chỉ lấy vật liệu, màu và không khí từ các ảnh này.')),
+      roll('Prompt', true, !info.noAI && h('button', { class: 'btn', disabled: !m.main && !m.refs.length, onclick: act('AI đang đọc ảnh…', async () => {
         const o = Object.fromEntries(info.selects.map(([k, l, list]) => [k, list.find((x) => x[0] === m.opts[k])[2]]));
         const r = await analyze({ target: tab, main: m.main?.id, refs: m.refs.map((x) => x.id), options: { ...o, materials: m.opts.materials }, notes: m.opts.notes });
         m.prompt = r.prompt_en; m.dirty = true; toast(r.summary_vi || 'Đã viết xong prompt.'); refreshMe(); if (S.tab === tab) drawImagePanel();
@@ -311,21 +337,23 @@ async function runVideo(tab, o, onProgress) {
   S.jobs.unshift(j); return j;
 }
 function drawVideoPanel() {
-  const m = S.modes.video, v = VIDEO_MODELS[m.model];
+  const m = S.modes.video, v = VIDEO_MODELS[m.model], fx = EFFECTS.find((x) => x[0] === m.effect);
   if (v.price[m.resolution] === undefined) m.resolution = v.def;
   const box = h('textarea', { class: 'long', value: m.prompt, 'aria-label': 'Prompt chuyển động', oninput: () => { m.prompt = box.value; m.dirty = true; state.hidden = false; } });
   const state = h('div', { class: 'note', hidden: !m.dirty }, 'Prompt đã sửa tay. ', h('button', { class: 'link', onclick: () => { m.dirty = false; sync(); } }, 'Dựng lại từ lựa chọn'));
   const est = h('strong'), cost = () => estimate('video', m.model, m) || 0;
-  const sync = () => { if (!m.dirty) box.value = m.prompt = buildMotion(m.camera, m.duration, !!m.end, m.notes); state.hidden = !m.dirty; est.textContent = money(cost()); };
+  const sync = () => { if (!m.dirty) box.value = m.prompt = buildMotion(m.camera, m.duration, !!m.end, m.notes, m.effect); state.hidden = !m.dirty; est.textContent = money(cost()); };
   panel.replaceChildren(
     h('div', { class: 'scroll' },
       roll('Chuyển động', true,
-        field('Máy quay', select(CAMERAS, m.camera, (x) => { m.camera = x; sync(); })),
+        field('Kiểu video', select(EFFECTS, m.effect, (x) => { m.effect = x; if (!m.dirty) m.prompt = ''; drawVideoPanel(); })),
+        fx[2] && h('p', { class: 'note' }, v.provider === 'local' ? 'Chuyển động máy chỉ hòa dần từ ảnh đầu sang ảnh cuối. Muốn cảnh biến đổi thật, chọn một model AI.' : fx[3] ? 'Nên thêm ảnh cuối là ảnh hoàn thiện cùng góc máy để kết quả đúng thiết kế.' : 'Máy quay đứng yên, chỉ cảnh thay đổi.'),
+        !fx[2] && field('Máy quay', select(CAMERAS, m.camera, (x) => { m.camera = x; sync(); })),
         field('Thời lượng (giây)', h('input', { type: 'number', min: v.min, max: v.max, step: 1, value: m.duration, onchange: (e) => { e.target.value = m.duration = Math.min(v.max, Math.max(v.min, Math.round(+e.target.value) || 5)); sync(); } })),
         field('Yêu cầu thêm', h('textarea', { rows: 2, value: m.notes, placeholder: 'Ví dụ: rèm bay nhẹ, có người đi ngang phía xa', oninput: (e) => { m.notes = e.target.value; sync(); } })),
         !v.noEnd && imageSlot('Ảnh cuối, không bắt buộc', m.end ? [m.end] : [], 1, (l) => { m.end = l[0] || null; drawVideoPanel(); })),
       roll('Prompt', v.provider !== 'local', v.provider === 'local' && h('p', { class: 'note' }, 'Chuyển động máy không dùng prompt. Prompt chỉ có tác dụng với các model AI.'), h('button', { class: 'btn', disabled: !m.main, onclick: act('AI đang đọc ảnh…', async () => {
-        const r = await analyze({ target: 'video', main: m.main.id, refs: m.end ? [m.end.id] : [], options: { duration: m.duration, camera: CAMERAS.find((c) => c[0] === m.camera)[2] }, notes: m.notes });
+        const r = await analyze({ target: 'video', main: m.main.id, refs: m.end ? [m.end.id] : [], options: { duration: m.duration, camera: fx[2] || CAMERAS.find((c) => c[0] === m.camera)[2] }, notes: m.notes });
         m.prompt = r.prompt_en; m.dirty = true; toast(r.summary_vi || 'Đã viết xong prompt.'); refreshMe(); if (S.tab === 'video') drawVideoPanel();
       }) }, 'AI đọc ảnh và viết prompt'), box, state),
       roll('Model và đầu ra', true, videoModelFields(m, drawVideoPanel),
@@ -333,11 +361,126 @@ function drawVideoPanel() {
     h('div', { class: 'foot' }, !m.main && h('div', { class: 'note' }, 'Thêm ảnh đầu để bắt đầu.'), h('div', { class: 'est' }, h('span', {}, 'Chi phí ước tính'), est),
       h('button', { class: 'btn go', disabled: !m.main, onclick: act('Đang gửi…', async (btn) => {
         if (cost() > 0 && !(await confirmCost('Chạy video này?', cost(), `${v.name}, ${m.duration} giây, ${m.resolution}.`))) return;
-        const j = await runVideo('video', { model: m.model, move: m.camera, inputs: [m.main.id, ...(m.end && !v.noEnd ? [m.end.id] : [])], params: { prompt: m.prompt, duration: m.duration, resolution: m.resolution, audio: m.audio } }, (p) => { btn.textContent = `Đang dựng ${Math.round(p * 100)}%`; });
+        const j = await runVideo('video', { model: m.model, move: fx[2] ? (m.effect === 'day2night' && !m.end ? 'light' : 'still') : m.camera, inputs: [m.main.id, ...(m.end && !v.noEnd ? [m.end.id] : [])], params: { prompt: m.prompt, duration: m.duration, resolution: m.resolution, audio: m.audio } }, (p) => { btn.textContent = `Đang dựng ${Math.round(p * 100)}%`; });
         if (j.outputs[0]) m.sel = j.outputs[0];
         await refreshMe(); if (S.tab === 'video') drawView();
       }) }, 'Tạo video')));
   sync();
+}
+
+// ---------- Khoanh vùng, ghép lại, tách ô ----------
+const loadImg = async (id) => { const r = await fetch(file(id)); if (!r.ok) throw new Error('Không tải được ảnh. Tải lại trang rồi thử lại.'); return createImageBitmap(await r.blob()); };
+const toBlob = (c, type = 'image/jpeg', q = 0.95) => new Promise((r) => c.toBlob(r, type, q));
+async function saveCanvas(c, name) { const a = { ...(await api('POST', `assets?project=${S.pid}&w=${c.width}&h=${c.height}&name=${encodeURIComponent(name)}`, await toBlob(c), 'image/jpeg')), created_at: Date.now(), created_by: S.me.email }; S.assets.unshift(a); return a; }
+function regionTool(stage, img, m) {
+  const layer = h('div', { class: 'region' }), box = h('i', { hidden: true }); layer.append(box); stage.append(layer);
+  let R;
+  const show = () => { const g = m.region; box.hidden = !g; if (g && R) box.style.cssText = `left:${R.x + g[0] * R.w}px;top:${R.y + g[1] * R.h}px;width:${g[2] * R.w}px;height:${g[3] * R.h}px`; };
+  const fit = () => { if (!img.naturalWidth || !stage.isConnected) return; const W = stage.clientWidth, H = stage.clientHeight, k = Math.min(W / img.naturalWidth, H / img.naturalHeight), w = img.naturalWidth * k, hh = img.naturalHeight * k; R = { x: (W - w) / 2, y: (H - hh) / 2, w, h: hh }; show(); };
+  img.addEventListener('load', fit); new ResizeObserver(fit).observe(stage);
+  const at = (e) => { const b = layer.getBoundingClientRect(), c = (v) => Math.min(1, Math.max(0, v)); return [c((e.clientX - b.left - R.x) / R.w), c((e.clientY - b.top - R.y) / R.h)]; };
+  layer.onpointerdown = (e) => {
+    if (!R || e.button) return; e.preventDefault(); layer.setPointerCapture(e.pointerId); const s = at(e), had = m.region;
+    layer.onpointermove = (v) => { const p = at(v); m.region = [Math.min(s[0], p[0]), Math.min(s[1], p[1]), Math.abs(p[0] - s[0]), Math.abs(p[1] - s[1])]; show(); };
+    layer.onpointerup = layer.onpointercancel = () => { layer.onpointermove = layer.onpointerup = layer.onpointercancel = null; if (!m.region || m.region[2] < 0.03 || m.region[3] < 0.03) m.region = had; drawView(); };
+  };
+}
+// Cắt vùng khoanh kèm một viền ngữ cảnh để model hiểu xung quanh.
+async function cropRegion(m) {
+  const [x, y, w, hh] = m.region, px = Math.max(w * 0.25, (0.3 - w) / 2, 0.02), py = Math.max(hh * 0.25, (0.3 - hh) / 2, 0.02), x0 = Math.max(0, x - px), y0 = Math.max(0, y - py);
+  const c = [x0, y0, Math.min(1, x + w + px) - x0, Math.min(1, y + hh + py) - y0], key = m.main.id + c.join();
+  if (m.cut?.key !== key) {
+    const b = await loadImg(m.main.id), k = Math.max(1, Math.min(3, 1024 / Math.max(c[2] * b.width, c[3] * b.height)));
+    const cv = h('canvas', { width: Math.round(c[2] * b.width * k), height: Math.round(c[3] * b.height * k) }), g = cv.getContext('2d'); g.imageSmoothingQuality = 'high';
+    g.drawImage(b, c[0] * b.width, c[1] * b.height, c[2] * b.width, c[3] * b.height, 0, 0, cv.width, cv.height); b.close();
+    m.cut = { key, asset: await saveCanvas(cv, 'vung-sua') };
+  }
+  return { asset: m.cut.asset, region: { id: m.main.id, c, r: m.region } };
+}
+// Dán vùng đã sửa vào ảnh gốc: cân màu theo viền ngữ cảnh rồi hòa mép, phần ngoài giữ nguyên.
+async function pasteBack(job, m) {
+  const { id, c, r } = job.params.region, [A, B] = await Promise.all([loadImg(id), loadImg(m.sel)]);
+  const cv = h('canvas', { width: A.width, height: A.height }), g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(A, 0, 0);
+  const X = Math.round(c[0] * A.width), Y = Math.round(c[1] * A.height), W = Math.min(A.width - X, Math.round(c[2] * A.width)), H = Math.min(A.height - Y, Math.round(c[3] * A.height));
+  const t = h('canvas', { width: W, height: H }), q = t.getContext('2d', { willReadFrequently: true }); q.imageSmoothingQuality = 'high'; q.drawImage(B, 0, 0, W, H);
+  const o = g.getImageData(X, Y, W, H), n = q.getImageData(0, 0, W, H), L = (r[0] - c[0]) * A.width, T = (r[1] - c[1]) * A.height, Rr = L + r[2] * A.width, Bb = T + r[3] * A.height;
+  const f = Math.max(4, Math.min(W, H) * 0.06), dist = (x, y) => Math.hypot(Math.max(L - x, 0, x - Rr), Math.max(T - y, 0, y - Bb)), d = [0, 0, 0]; let k = 0;
+  for (let y = 0; y < H; y += 3) for (let x = 0; x < W; x += 3) if (dist(x, y) > f * 0.5) { const i = (y * W + x) * 4; k++; for (let z = 0; z < 3; z++) d[z] += o.data[i + z] - n.data[i + z]; }
+  const s = d.map((v) => (k > 50 ? Math.max(-24, Math.min(24, v / k)) : 0));
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const a = Math.max(0, 1 - dist(x, y) / f); if (!a) continue; const e = a * a * (3 - 2 * a), i = (y * W + x) * 4; for (let z = 0; z < 3; z++) o.data[i + z] = o.data[i + z] * (1 - e) + Math.max(0, Math.min(255, n.data[i + z] + s[z])) * e; }
+  g.putImageData(o, X, Y); A.close(); B.close();
+  m.main = await saveCanvas(cv, 'da-sua'); m.sel = null; m.region = null; draw(); toast('Đã ghép và lưu vào thư viện. Ảnh này đang là ảnh gốc để sửa tiếp.');
+}
+async function splitGrid(a, n) {
+  const b = await loadImg(a.id), w = Math.floor(b.width / n), hh = Math.floor(b.height / n), out = [];
+  for (let i = 0; i < n * n; i++) { const c = h('canvas', { width: w, height: hh }); c.getContext('2d').drawImage(b, (i % n) * w, Math.floor(i / n) * hh, w, hh, 0, 0, w, hh); out.push(await saveCanvas(c, 'o-' + (i + 1))); }
+  b.close();
+  await ask('Đã tách ' + out.length + ' ô', h('div', {}, h('p', { class: 'note' }, 'Các ô đã lưu vào thư viện. Bấm một ô để đưa sang Nâng độ nét.'), h('div', { class: 'grid' }, out.map((x) => h('button', { type: 'button', class: 'cell', onclick: () => { S.modes.upscale.main = x; S.modes.upscale.sel = null; S.tab = 'upscale'; dlg.close(); drawRail(); draw(); } }, h('span', { class: 'im' }, h('img', { src: file(x.id), alt: x.name || 'Ô ảnh' })))))), 'Xong', true);
+}
+
+// ---------- Bộ map vật liệu ----------
+async function makeMaps(a, mat) {
+  const { pbrMaps } = await import('./pbr.js');
+  const maps = await pbrMaps(file(a.id), mat), out = [];
+  for (const m of maps) { const r = await api('POST', `assets?project=${S.pid}&w=${m.size}&h=${m.size}&name=${encodeURIComponent('pbr-' + m.key)}`, m.blob, 'image/png'); out.push({ ...m, id: r.id }); S.assets.unshift({ ...r, created_at: Date.now(), created_by: S.me.email }); }
+  await ask('Bộ map vật liệu', h('div', {}, h('p', { class: 'note' }, 'Đã lưu vào thư viện. Ảnh Màu đã được nối liền mạch. Các map còn lại được tính từ ảnh màu, nên chỉnh thêm độ mạnh trong phần mềm 3D nếu cần.'),
+    h('div', { style: `height:180px;margin-top:12px;background:url(${file(out[0].id)}) 0 0/120px` }),
+    h('div', { class: 'grid' }, out.map((m) => h('a', { class: 'cell', href: file(m.id) + '?dl' }, h('span', { class: 'im' }, h('img', { src: file(m.id), alt: m.label })), h('small', {}, m.label + ', bấm để tải'))))), 'Xong', true);
+}
+
+// ---------- Ảnh thành 3D ----------
+function drawMeshPanel() {
+  const m = S.modes.model3d, v = MESH_MODELS[m.model];
+  if (v.price[m.resolution] === undefined) m.resolution = '1024';
+  const cost = estimate('model', m.model, m) || 0;
+  panel.replaceChildren(h('div', { class: 'scroll' }, roll('Model và đầu ra', true,
+    field('Model', select(Object.entries(MESH_MODELS).map(([k, x]) => [k, `${x.name} (${x.free ? 'miễn phí' : 'trả phí'})`]), m.model, (k) => { m.model = k; drawMeshPanel(); })), h('p', { class: 'note' }, v.note + '.'),
+    field('Độ chi tiết', select(Object.keys(v.price).map((x) => [x, x]), m.resolution, (x) => { m.resolution = x; drawMeshPanel(); })))),
+  h('div', { class: 'foot' }, !m.main && h('div', { class: 'note' }, 'Thêm ảnh để bắt đầu.'), !S.me.has[v.provider] && h('div', { class: 'note' }, `Cần khóa ${PROVIDERS[v.provider].name}. App sẽ hỏi khi bạn bấm nút.`), h('div', { class: 'est' }, h('span', {}, 'Chi phí ước tính'), h('strong', {}, money(cost))),
+    h('button', { class: 'btn go', disabled: !m.main, onclick: act('Đang gửi…', async () => {
+      if (!(await ensureKey(v.provider))) return;
+      if (cost > 0 && !(await confirmCost('Tạo mô hình 3D này?', cost, `${v.name}, độ chi tiết ${m.resolution}.`, 'Tạo mô hình'))) return;
+      S.jobs.unshift(await api('POST', 'jobs', { project: S.pid, kind: 'model', mode: 'model3d', model: m.model, confirmed: true, inputs: [m.main.id], params: { resolution: m.resolution } }));
+      await refreshMe(); if (S.tab === 'model3d') { drawView(); drawMeshPanel(); }
+    }) }, 'Tạo mô hình 3D')));
+}
+
+// ---------- Đồng bộ nhiều ảnh ----------
+const syncJob = (m, a) => S.jobs.find((j) => j.mode === 'sync' && j.inputs[0] === a.id && j.inputs[1] === m.hero?.id);
+function drawSyncMain() {
+  const m = S.modes.sync;
+  main.replaceChildren(h('div', { class: 'page' }, h('h1', {}, 'Đồng bộ nhiều ảnh theo một ảnh chuẩn'),
+    h('p', { class: 'note' }, 'Chọn một ảnh render đã ưng làm chuẩn, rồi thêm các góc còn lại của cùng dự án. AI đưa mọi ảnh về cùng vật liệu, ánh sáng và tông màu, giữ nguyên góc máy từng ảnh.'),
+    m.images.length > 0 && h('div', { class: 'grid pairs' }, m.images.map((a) => {
+      const j = syncJob(m, a), out = j?.outputs[0];
+      return h('div', {}, h('span', { class: 'im' }, h('img', { src: file(a.id), alt: 'Ảnh gốc' })), h('span', { class: 'im ' + (j?.status === 'running' ? 'run' : '') }, out ? h('img', { src: file(out), alt: 'Ảnh đã đồng bộ' }) : j?.status === 'running' ? 'Đang chạy' : j?.status === 'failed' ? 'Bị lỗi' : 'Chưa chạy'),
+        h('div', { class: 'row' }, out && h('a', { class: 'btn', href: file(out) + '?dl' }, 'Tải về'), j?.status === 'failed' && h('button', { class: 'btn', onclick: () => showFail(j) }, 'Xem lý do'), j?.status !== 'running' && m.hero && h('button', { class: 'btn', onclick: act('Đang gửi…', () => runSync([a])) }, j ? 'Chạy lại' : 'Chạy ảnh này')));
+    }))));
+}
+async function runSync(list) {
+  const m = S.modes.sync;
+  if (!(await ensureKey(IMAGE_MODELS[m.model].provider))) return;
+  if (IMAGE_MODELS[m.model].provider === 'cf') await smallCopies([m.hero.id, ...list.map((a) => a.id)], 's');
+  for (const a of list) {
+    try { S.jobs.unshift(await api('POST', 'jobs', { project: S.pid, kind: 'image', mode: 'sync', model: m.model, inputs: [a.id, m.hero.id], params: { prompt: buildSync(m.kind, m.notes), resolution: m.resolution, count: 1, aspect: 'auto' } })); }
+    catch (e) { toast(e.message, true); break; }
+  }
+  await refreshMe(); if (S.tab === 'sync') { keepPage(drawSyncMain); }
+}
+function drawSync() {
+  const m = S.modes.sync, v = IMAGE_MODELS[m.model];
+  if (v.price[m.resolution] === undefined) m.resolution = '1K';
+  const todo = m.images.filter((a) => !['done', 'running'].includes(syncJob(m, a)?.status)), cost = todo.length * v.price[m.resolution];
+  drawSyncMain();
+  panel.replaceChildren(h('div', { class: 'scroll' },
+    roll('Ảnh chuẩn', true, imageSlot('', m.hero ? [m.hero] : [], 1, (l) => { m.hero = l[0] || null; drawSync(); })),
+    roll('Các ảnh cần đồng bộ', true, imageSlot('', m.images, 12, (l) => { m.images = l; drawSync(); }, true)),
+    roll('Cách xử lý', true, field('Các ảnh này là', select([['raw', 'Screenshot 3D chưa render'], ['done', 'Ảnh đã render, chỉ chỉnh cho đồng bộ']], m.kind, (x) => { m.kind = x; })),
+      field('Yêu cầu thêm', h('textarea', { rows: 2, value: m.notes, placeholder: 'Ví dụ: tường tầng 2 luôn là gỗ tếch', oninput: (e) => { m.notes = e.target.value; } }))),
+    roll('Model và đầu ra', true, field('Model', select(Object.entries(IMAGE_MODELS).filter(([, x]) => !x.only).map(([k, x]) => [k, `${x.name} (${x.free ? 'miễn phí' : 'trả phí'})`]), m.model, (k) => { m.model = k; drawSync(); })), h('p', { class: 'note' }, v.note + '.'),
+      field('Độ phân giải', select(Object.keys(v.price).map((x) => [x, x]), m.resolution, (x) => { m.resolution = x; drawSync(); })))),
+  h('div', { class: 'foot' }, !m.hero && h('div', { class: 'note' }, 'Thêm ảnh chuẩn để bắt đầu.'), h('div', { class: 'est' }, h('span', {}, `Chi phí ${todo.length} ảnh chưa chạy`), h('strong', {}, money(cost))),
+    h('button', { class: 'btn go', disabled: !m.hero || !todo.length, onclick: act('Đang gửi…', async () => { await runSync(todo); if (S.tab === 'sync') drawSync(); }) }, 'Đồng bộ tất cả')));
 }
 
 // ---------- Phân tích ảnh ----------
@@ -353,7 +496,7 @@ function drawAnalyze() {
     r && [h('p', {}, r.summary_vi), h('dl', { class: 'facts' }, fact('Phong cách', r.style_vi), fact('Ánh sáng', r.lighting_vi), fact('Góc máy', r.camera_vi), fact('Vật liệu', r.materials_vi)),
       pal.length > 0 && h('div', { class: 'sw' }, pal.map((c) => h('span', { style: `background:${c};color:${lum(c) ? '#111' : '#fff'}` }, c))),
       field('Prompt', h('textarea', { class: 'long', style: 'max-width:80ch', value: r.prompt_en, oninput: (e) => { r.prompt_en = e.target.value; } })),
-      h('div', { class: 'row' }, h('span', { class: 'lab' }, 'Dùng prompt này cho'), Object.entries(MODE_INFO).map(([k, i]) => h('button', { class: 'btn', onclick: () => {
+      h('div', { class: 'row' }, h('span', { class: 'lab' }, 'Dùng prompt này cho'), GROUPS[0][1].filter((k) => !MODE_INFO[k].head).concat('floorplan').map((k) => [k, MODE_INFO[k]]).map(([k, i]) => h('button', { class: 'btn', onclick: () => {
         const t = S.modes[k]; t.refs = m.refs.slice(0, MAX_REFS); t.dirty = true;
         t.prompt = buildPrompt(k, t.opts, t.refs.length) + '\nTarget look, taken from the references:\n' + r.prompt_en;
         S.tab = k; drawRail(); draw();
@@ -455,12 +598,12 @@ const keepPage = (fn) => { const y = $('.page')?.scrollTop, p = $('#panel .scrol
 let libKind = 'all';
 function drawLibrary() {
   const by = Object.fromEntries(S.jobs.flatMap((j) => j.outputs.map((o) => [o, j])));
-  const kinds = { all: ['Tất cả', () => true], img: ['Ảnh render', (a) => by[a.id]?.kind === 'image'], vid: ['Video', (a) => a.type.startsWith('video/')], up: ['Ảnh tải lên', (a) => !by[a.id] && a.type.startsWith('image/')] };
+  const kinds = { all: ['Tất cả', () => true], img: ['Ảnh render', (a) => by[a.id]?.kind === 'image'], vid: ['Video', (a) => a.type.startsWith('video/')], mesh: ['Mô hình 3D', (a) => a.type.startsWith('model/')], up: ['Ảnh tải lên', (a) => !by[a.id] && a.type.startsWith('image/')] };
   const list = S.assets.filter(kinds[libKind][1]);
   main.replaceChildren(h('div', { class: 'page' }, h('h1', {}, 'Thư viện'), h('div', { class: 'row' }, Object.entries(kinds).map(([k, [t]]) => h('button', { class: 'btn' + (libKind === k ? ' go' : ''), 'aria-pressed': String(libKind === k), onclick: () => { libKind = k; drawLibrary(); } }, t))),
     list.length ? h('div', { class: 'grid' }, list.map((a) => { const j = by[a.id]; const vid = a.type.startsWith('video/'); return h('button', { class: 'cell', 'aria-label': 'Mở ' + a.name, onclick: () => {
       if (j && S.modes[j.mode] && 'sel' in S.modes[j.mode]) { S.modes[j.mode].sel = a.id; S.tab = j.mode; drawRail(); draw(); } else ask(a.name, vid ? h('video', { src: file(a.id), controls: true, style: 'width:100%;max-height:65vh' }) : h('img', { src: file(a.id), alt: a.name, style: 'width:100%;max-height:65vh;object-fit:contain' }), 'Tải về', true).then((ok) => { if (ok) h('a', { href: file(a.id) + '?dl' }).click(); });
-    } }, h('span', { class: 'im' }, vid ? h('video', { src: file(a.id) + '#t=0.1', preload: 'metadata', muted: true }) : h('img', { src: file(a.id), alt: '', loading: 'lazy' })), h('small', {}, j ? `${(MODE_INFO[j.mode]?.title) || 'Video'}, ${nameOf(j.model)}` : a.name), h('small', {}, `${a.created_by.split('@')[0]}, ${when(a.created_at)}`)); }))
+    } }, h('span', { class: 'im' }, pic(a.id, vid ? 'video' : a.type.startsWith('model/') ? 'model' : 'image')), h('small', {}, j ? `${MODE_INFO[j.mode]?.title || (j.mode === 'sync' ? 'Đồng bộ' : j.mode === 'model3d' ? 'Ảnh thành 3D' : 'Video')}, ${nameOf(j.model)}` : a.name), h('small', {}, `${a.created_by.split('@')[0]}, ${when(a.created_at)}`)); }))
       : h('p', { class: 'note' }, 'Chưa có gì ở đây. Kết quả render và video của dự án sẽ tự lưu vào mục này.')));
 }
 async function drawMembers() {
@@ -495,7 +638,7 @@ async function drawKeys() {
   const has = (p) => p === 'cf' || d.keys.some((k) => k.provider === p);
   main.replaceChildren(h('div', { class: 'page' }, h('h1', {}, 'Model và khóa API'),
     h('p', { class: 'note' }, 'Khóa được mã hóa trước khi lưu, dùng chung cho cả team và không hiện lại với bất kỳ ai.'),
-    h('div', { class: 'prov' }, h('h2', {}, 'Miễn phí, không cần khóa'), h('p', {}, 'FLUX.2 klein để render ảnh, Gemma 4 để đọc ảnh, Chuyển động máy để làm video.'), h('p', { class: 'note' }, `Hôm nay đã dùng ${Math.round(d.units / FREE_UNITS * 100)}% lượt miễn phí của Cloudflare. Lượt mới có lúc 7 giờ sáng. App tự dừng trước khi vượt mức.`),
+    h('div', { class: 'prov' }, h('h2', {}, 'Miễn phí, không cần khóa'), h('p', {}, 'FLUX.2 klein để render và chỉnh sửa ảnh, Gemma 4 để đọc ảnh, Chuyển động máy để làm video.'), h('p', { class: 'note' }, `Hôm nay đã dùng ${Math.round(d.units / FREE_UNITS * 100)}% lượt miễn phí của Cloudflare. Lượt mới có lúc 7 giờ sáng. App tự dừng trước khi vượt mức.`),
       h('div', { class: 'row' }, h('button', { class: 'btn go', onclick: act('Đang chạy thử…', selfTest) }, 'Chạy thử mọi tính năng miễn phí')), h('div', { id: 'test', 'aria-live': 'polite' })),
     row('hf'), row('gemini'),
     h('div', { class: 'prov' }, h('h2', {}, 'Model đọc ảnh, viết prompt và kịch bản'), h('div', { style: 'display:grid;gap:10px' }, Object.entries(LLMS).map(([k, x]) => h('label', { class: 'check' }, h('input', { type: 'radio', name: 'llm', checked: d.llm === k, disabled: !has(x.provider), onchange: async () => { try { await api('PUT', 'llm', { llm: k }); await refreshMe(); toast('Đã chọn ' + x.name + '.'); } catch (e) { toast(e.message, true); drawKeys(); } } }), h('span', {}, x.name), h('small', {}, x.note + (has(x.provider) ? '' : ` Cần khóa ${PROVIDERS[x.provider].name}.`)))))),
@@ -525,10 +668,15 @@ async function runTests() {
   if (!img.screenshot) return;
   await step('Đọc ảnh và viết prompt', () => analyze({ target: 'screenshot', main: img.screenshot.id, refs: [], options: {}, notes: 'nhà phố nhiệt đới, nắng chiều' }));
   const done = [];
-  for (const k of Object.keys(MODE_INFO)) await step('Render từ ' + MODE_INFO[k].title, async () => {
+  for (const k of ['sketch', 'screenshot', 'space', 'floorplan', 'concept', 'light', 'material', 'people', 'edit', 'restyle', 'angles', 'kitchen', 'texture', 'drawing']) await step(MODE_INFO[k].title, async () => {
+    // Các chức năng chỉnh sửa dùng lại ảnh render vừa tạo.
+    img[k] ||= ['light', 'material', 'people', 'edit', 'restyle', 'angles', 'drawing'].includes(k) && done[1] ? { id: done[1] } : k === 'kitchen' ? img.space : img.screenshot;
     const o = Object.fromEntries(MODE_INFO[k].selects.map((s) => [s[0], s[2][0][0]]));
+    if (k === 'material') o.materials = 'mảng tường tầng 1 bên trái ốp đá bazan xám sẫm khổ lớn';
+    if (k === 'edit') o.change = 'thêm một cây xanh lớn ở góc phải';
+    const pick = multiItems(MODE_INFO[k]).find((x) => x[0] === MODE_INFO[k].multi.def[0]);
     await smallCopies([img[k].id], 's');
-    const j = await wait(await api('POST', 'jobs', { project: S.pid, kind: 'image', mode: k, model: 'klein4', inputs: [img[k].id], params: { prompt: buildPrompt(k, o, 0), resolution: '1K', count: 1, aspect: 'auto' } }));
+    const j = await wait(await api('POST', 'jobs', { project: S.pid, kind: 'image', mode: k, model: 'klein4', inputs: [img[k].id], params: { prompt: buildPrompt(k, o, 0) + (pick ? '\n' + MODE_INFO[k].multi.line + pick[2] + '.' : ''), label: pick?.[1], resolution: '1K', count: 1, aspect: MODE_INFO[k].aspect || 'auto' } }));
     done.push(j.outputs[0]);
   });
   const src = done.length ? done.slice(0, 3) : [img.screenshot.id];
@@ -551,7 +699,8 @@ function draw() {
   if (S.tab === 'library') return drawLibrary();
   if (S.tab === 'analyze') return drawAnalyze();
   if (S.tab === 'board') return drawBoard();
-  drawView(); S.tab === 'video' ? drawVideoPanel() : drawImagePanel();
+  if (S.tab === 'sync') return drawSync();
+  drawView(); S.tab === 'video' ? drawVideoPanel() : S.tab === 'model3d' ? drawMeshPanel() : drawImagePanel();
 }
 async function newProject() {
   const i = h('input', { 'aria-label': 'Tên dự án', placeholder: 'Ví dụ: Biệt thự Hòa Xuân', maxLength: 80, required: true });
@@ -589,6 +738,7 @@ async function poll() {
       // Không vẽ lại bảng bên phải để không mất chữ đang gõ.
       if (S.tab === 'board') { if (!/TEXTAREA|INPUT/.test(document.activeElement?.tagName)) keepPage(drawBoard); else document.activeElement.addEventListener('blur', () => S.tab === 'board' && setTimeout(() => keepPage(drawBoard), 150), { once: true }); }
       else if (S.tab === 'library') drawLibrary();
+      else if (S.tab === 'sync') keepPage(drawSyncMain);
       else if (S.modes[S.tab] && 'sel' in S.modes[S.tab]) keepScroll(drawView);
     }
   }

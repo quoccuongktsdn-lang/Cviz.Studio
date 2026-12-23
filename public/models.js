@@ -43,6 +43,20 @@ export const IMAGE_MODELS = {
   },
 };
 
+// Nâng độ phân giải thật, không vẽ lại nội dung. Cỡ là cạnh dài của ảnh ra.
+IMAGE_MODELS.seedvr = {
+  name: 'SeedVR2', note: 'Phóng to và làm nét, giữ nguyên nội dung ảnh', provider: 'fal', only: 'upscale', maxInputs: 1,
+  endpoint: 'fal-ai/seedvr/upscale/image', price: { '2K': 0.005, '4K': 0.02, '8K': 0.07 },
+};
+export const LONG_EDGE = { '2K': 2048, '4K': 4096, '8K': 8192 };
+
+// Ảnh thành 3D, xuất file GLB
+export const MESH_MODELS = {
+  trellis: { name: 'TRELLIS.2', note: 'Trang công cộng của Microsoft trên Hugging Face, có hạn mức mỗi ngày. Không dùng cho ảnh cần bảo mật', provider: 'hf', free: true, price: { '512': 0, '1024': 0 } },
+  trellisfal: { name: 'TRELLIS.2 (fal.ai)', note: 'Ổn định hơn, chi tiết tới 1536', provider: 'fal', endpoint: 'fal-ai/trellis-2', price: { '512': 0.25, '1024': 0.30, '1536': 0.35 } },
+};
+export const TABLE = (kind) => (kind === 'video' ? VIDEO_MODELS : kind === 'model' ? MESH_MODELS : IMAGE_MODELS);
+
 export const VIDEO_MODELS = {
   pan: {
     name: 'Chuyển động máy (không AI)', note: 'Phóng, trượt trên ảnh tĩnh ngay trên trình duyệt, không giới hạn', provider: 'local', free: true,
@@ -67,17 +81,17 @@ export const VIDEO_MODELS = {
 export const PROVIDERS = {
   google: { name: 'Google trả phí', paid: true, url: 'https://aistudio.google.com/apikey', use: 'Nano Banana 3 gọi thẳng Google. Gói Google AI Pro có tín dụng API mỗi tháng: vào AI Studio bấm Claim monthly credits, bật thanh toán, rồi tạo khóa' },
   fal: { name: 'fal.ai', paid: true, url: 'https://fal.ai/dashboard/keys', use: 'GPT Image 2.6, Nano Banana 3, Kling 4.5 và Seedance 2.5' },
-  hf: { name: 'Hugging Face', url: 'https://huggingface.co/settings/tokens', use: 'video AI miễn phí LTX-2.5. Tạo token loại Read' },
+  hf: { name: 'Hugging Face', url: 'https://huggingface.co/settings/tokens', use: 'video AI LTX-2.5 và ảnh thành 3D TRELLIS.2, đều miễn phí. Tạo token loại Read' },
   gemini: { name: 'Google Gemini miễn phí', url: 'https://aistudio.google.com/apikey', use: 'đọc ảnh và viết kịch bản tốt hơn. Dùng dự án chưa bật thanh toán để không bị tính tiền' },
 };
 
 export const ASPECTS = ['auto', '16:9', '3:2', '4:3', '1:1', '4:5', '3:4', '9:16', '21:9'];
 
 export function estimate(kind, model, p) {
-  const m = (kind === 'video' ? VIDEO_MODELS : IMAGE_MODELS)[model];
+  const m = TABLE(kind)[model];
   const unit = m?.price[p.resolution];
   if (unit === undefined) return null;
-  return +(unit * (kind === 'video' ? p.duration : p.count)).toFixed(4);
+  return +(unit * (kind === 'video' ? p.duration : kind === 'model' ? 1 : p.count)).toFixed(4);
 }
 
 // Cỡ ảnh cho FLUX.2 klein: bội số của 16, mỗi cạnh từ 256 đến 1920.

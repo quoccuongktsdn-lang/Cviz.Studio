@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
-import { IMAGE_MODELS, VIDEO_MODELS, ASPECTS, LLMS, FREE_UNITS, PROVIDERS, MAX_REFS, estimate, gptSize, kleinSize, ltxSize } from '../public/models.js';
+import { IMAGE_MODELS, VIDEO_MODELS, TABLE, LONG_EDGE, ASPECTS, LLMS, FREE_UNITS, PROVIDERS, MAX_REFS, estimate, gptSize, kleinSize, ltxSize } from '../public/models.js';
+import { MODE_INFO } from '../public/prompts.js';
 import { accessEmail } from './access.js';
 import { withFiles } from './files.js';
 import { getKey, saveKey, dropKey, listKeys } from './keys.js';
@@ -19,7 +20,7 @@ const TABLES = [
 ];
 const DEFAULT_BUDGET = 50;
 const UPLOAD_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'video/mp4'];
-const MODES = ['sketch', 'screenshot', 'space', 'floorplan', 'video', 'board'];
+const MODES = [...Object.keys(MODE_INFO), 'video', 'board', 'sync', 'model3d'];
 
 class Fail extends Error { constructor(status, message) { super(message); this.status = status; } }
 const json = (data, status = 200) => Response.json(data, { status, headers: { 'cache-control': 'no-store' } });
@@ -239,49 +240,63 @@ async function runGoogle(env, j, p, assets) {
   return out;
 }
 
+// Gọi một trang demo trên Hugging Face và đợi kết quả qua dòng sự kiện.
+function space(base, token, label) {
+  const h = { authorization: 'Bearer ' + token };
+  const down = (r) => new Fail(502, `${label} trên Hugging Face không phản hồi (lỗi ${r.status}). Trang này do bên khác vận hành nên có lúc ngừng. Thử lại sau.`);
+  return {
+    async upload(env, asset) {
+      const src = await env.FILES.get(asset.id);
+      if (!src) throw new Fail(404, 'Không tìm thấy ảnh đầu vào.');
+      const f = new FormData(); f.append('files', new Blob([await src.arrayBuffer()], { type: asset.type }), 'input.' + asset.type.split('/')[1]);
+      const up = await fetch(base + '/gradio_api/upload', { method: 'POST', headers: h, body: f });
+      if (!up.ok) throw down(up);
+      return { path: (await up.json())[0], meta: { _type: 'gradio.FileData' } };
+    },
+    async call(name, args) {
+      const c = await fetch(`${base}/gradio_api/call/v2/${name}`, { method: 'POST', headers: { ...h, 'content-type': 'application/json' }, body: JSON.stringify(args) });
+      if (!c.ok) throw down(c);
+      const ev = await fetch(`${base}/gradio_api/call/${name}/${encodeURIComponent((await c.json()).event_id)}`, { headers: h });
+      if (!ev.ok) throw down(ev);
+      let buf = '', kind = '', data;
+      const reader = ev.body.pipeThrough(new TextDecoderStream()).getReader();
+      read: for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += value;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (line.startsWith('event:')) kind = line.slice(6).trim();
+          else if (line.startsWith('data:') && (kind === 'complete' || kind === 'error')) { data = line.slice(5).trim(); break read; }
+        }
+      }
+      reader.cancel().catch(() => {});
+      if (kind !== 'complete' || !data) throw new Fail(502, /quota|exceeded|GPU/i.test(data || '') ? 'Tài khoản Hugging Face đã hết phút GPU miễn phí hôm nay. Hạn mức làm mới 24 giờ sau lần dùng đầu.' : `${label} không chạy được lần này. Thường là do hết phút GPU miễn phí hoặc trang đang quá tải. Thử lại sau, hoặc chọn độ phân giải thấp hơn.`);
+      return JSON.parse(data);
+    },
+    // Tự dựng địa chỉ thay vì tin url trong kết quả, để khóa không bị gửi sang nơi khác.
+    async file(fd) {
+      if (!fd?.path) throw new Fail(502, `${label} không trả về kết quả.`);
+      const r = await fetch(`${base}/gradio_api/file=${fd.path}`, { headers: h });
+      if (!r.ok) throw down(r);
+      return r.arrayBuffer();
+    },
+  };
+}
+
 async function runLtx(env, j, p, assets) {
-  const base = env.HF_SPACE || 'https://lightricks-ltx-2-5.hf.space', token = await needKey(env, 'hf'), h = { authorization: 'Bearer ' + token };
-  const src = await env.FILES.get(assets[0].id);
-  if (!src) throw new Fail(404, 'Không tìm thấy ảnh đầu vào.');
-  const down = (r) => new Fail(502, `LTX-2.5 trên Hugging Face không phản hồi (lỗi ${r.status}). Trang này do bên khác vận hành nên có lúc ngừng. Thử lại sau, hoặc dùng Chuyển động máy.`);
-  const f = new FormData(); f.append('files', new Blob([await src.arrayBuffer()], { type: assets[0].type }), 'frame.jpg');
-  const up = await fetch(base + '/gradio_api/upload', { method: 'POST', headers: h, body: f });
-  if (!up.ok) throw down(up);
-  const [path] = await up.json();
-  const size = ltxSize(p.resolution, ratioOf(p, assets[0]));
-  const call = await fetch(base + '/gradio_api/call/v2/run', {
-    method: 'POST', headers: { ...h, 'content-type': 'application/json' },
-    body: JSON.stringify({ prompt: p.prompt, image_path: { path, meta: { _type: 'gradio.FileData' } }, ...size, duration_s: p.duration, seed: 42, decoder: 'conv', auto_len: false, randomize_seed: true, do_enhance: false }),
-  });
-  if (!call.ok) throw down(call);
-  const { event_id } = await call.json();
-  const ev = await fetch(`${base}/gradio_api/call/run/${encodeURIComponent(event_id)}`, { headers: h });
-  if (!ev.ok) throw down(ev);
-  // Kết quả về theo dòng sự kiện: event: tên, rồi data: nội dung.
-  let buf = '', name = '', data;
-  const reader = ev.body.pipeThrough(new TextDecoderStream()).getReader();
-  read: for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += value;
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-      if (line.startsWith('event:')) name = line.slice(6).trim();
-      else if (line.startsWith('data:') && (name === 'complete' || name === 'error')) { data = line.slice(5).trim(); break read; }
-    }
-  }
-  reader.cancel().catch(() => {});
-  if (name !== 'complete' || !data) {
-    const quota = /quota|exceeded|GPU/i.test(data || '');
-    throw new Fail(502, quota ? 'Tài khoản Hugging Face đã hết phút GPU miễn phí hôm nay. Hạn mức làm mới 24 giờ sau lần dùng đầu.' : 'LTX-2.5 không tạo được video này. Thường là do hết phút GPU miễn phí hoặc trang đang quá tải. Thử lại sau, hoặc chọn 512p và ít giây hơn.');
-  }
-  const v = JSON.parse(data)[0], fd = v?.video || v;
-  if (!fd?.path) throw new Fail(502, 'LTX-2.5 không trả về video.');
-  // Tự dựng địa chỉ thay vì tin url trong kết quả, để khóa không bị gửi sang nơi khác.
-  const got = await fetch(`${base}/gradio_api/file=${fd.path}`, { headers: h });
-  if (!got.ok) throw down(got);
-  return [{ body: await got.arrayBuffer(), type: 'video/mp4', w: size.width, h: size.height }];
+  const s = space(env.HF_SPACE || 'https://lightricks-ltx-2-5.hf.space', await needKey(env, 'hf'), 'LTX-2.5'), size = ltxSize(p.resolution, ratioOf(p, assets[0]));
+  const [v] = await s.call('run', { prompt: p.prompt, image_path: await s.upload(env, assets[0]), ...size, duration_s: p.duration, seed: 42, decoder: 'conv', auto_len: false, randomize_seed: true, do_enhance: false });
+  return [{ body: await s.file(v?.video || v), type: 'video/mp4', w: size.width, h: size.height }];
+}
+
+async function runMesh(env, j, p, assets) {
+  const s = space(env.HF_SPACE || 'https://microsoft-trellis-2.hf.space', await needKey(env, 'hf'), 'TRELLIS.2');
+  // Bước đầu tách vật thể khỏi nền, bước sau dựng khối.
+  const [cut] = await s.call('preprocess_image', { input: await s.upload(env, assets[0]) });
+  const [glb] = await s.call('generate_glb', { image: { path: cut.path, meta: { _type: 'gradio.FileData' } }, seed: Math.floor(Math.random() * 2147483647), resolution: p.resolution, decimation_target: 300000, texture_size: 2048 });
+  return [{ body: await s.file(glb), type: 'model/gltf-binary', w: null, h: null }];
 }
 
 export class Runner extends DurableObject {
@@ -295,8 +310,8 @@ export class Runner extends DurableObject {
       const j = await rawJob(env, id), saved = [];
       try {
         const p = JSON.parse(j.params), assets = await getAssets(env, JSON.parse(j.inputs), j.project);
-        const prov = (j.kind === 'video' ? VIDEO_MODELS : IMAGE_MODELS)[j.model].provider;
-        const outs = await { hf: runLtx, cf: runKlein, google: runGoogle }[prov](env, j, p, assets);
+        const prov = j.kind === 'model' ? 'mesh' : TABLE(j.kind)[j.model].provider;
+        const outs = await { mesh: runMesh, hf: runLtx, cf: runKlein, google: runGoogle }[prov](env, j, p, assets);
         for (const o of outs) { const aid = newId(), put = await env.FILES.put(aid, o.body, { httpMetadata: { contentType: o.type } }); saved.push({ aid, type: o.type, size: put.size, w: o.w, h: o.h }); }
         await finish(env, j, saved, j.est > 0 ? +(j.est * saved.length / (p.count || 1)).toFixed(4) : 0);
       } catch (e) {
@@ -312,6 +327,8 @@ const str = (v, max = 4000) => String(v ?? '').slice(0, max);
 
 // ---------- Tạo ảnh và video ----------
 function falInput(kind, model, p, urls, main) {
+  if (kind === 'model') return { image_url: urls[0], resolution: p.resolution, texture_size: '2048' };
+  if (model === 'seedvr') return { image_url: urls[0], upscale_mode: 'factor', upscale_factor: +(LONG_EDGE[p.resolution] / Math.max(main.w || 1024, main.h || 1024)).toFixed(3), output_format: 'jpg' };
   if (kind === 'video') {
     if (model === 'seedance') return { prompt: p.prompt, image_url: urls[0], ...(urls[1] && { end_image_url: urls[1] }), resolution: p.resolution, duration: String(p.duration), generate_audio: !!p.audio, codec: 'H264', bitrate_mode: 'high' };
     return { prompt: p.prompt, start_image_url: urls[0], ...(urls[1] && { end_image_url: urls[1] }), resolution: p.resolution, duration: p.duration };
@@ -323,26 +340,33 @@ function falInput(kind, model, p, urls, main) {
 
 async function createJob(env, me, b) {
   await project(env, b.project);
-  const kind = b.kind === 'video' ? 'video' : 'image';
+  const kind = ['video', 'model'].includes(b.kind) ? b.kind : 'image';
   if (!MODES.includes(b.mode)) throw new Fail(400, 'Chế độ không hợp lệ.');
-  const m = (kind === 'video' ? VIDEO_MODELS : IMAGE_MODELS)[b.model];
-  if (!m) throw new Fail(400, 'Model không hợp lệ.');
-  const prompt = str(b.params?.prompt, 12000).trim();
+  const m = TABLE(kind)[b.model];
+  if (!m || (m.only && m.only !== b.mode)) throw new Fail(400, 'Model không hợp lệ.');
+  const prompt = kind === 'model' ? 'Ảnh thành 3D' : str(b.params?.prompt, 12000).trim();
   if (prompt.length < 3) throw new Fail(400, 'Prompt đang trống.');
   const p = { prompt, resolution: b.params.resolution };
   if (kind === 'video') {
     p.duration = b.params.duration; p.audio = m.audio && !!b.params.audio;
     if (!Number.isInteger(p.duration) || p.duration < m.min || p.duration > m.max) throw new Fail(400, `${m.name} nhận thời lượng từ ${m.min} đến ${m.max} giây.`);
-  } else {
-    p.count = b.params.count; p.aspect = b.params.aspect;
+  } else if (kind === 'image') {
+    p.count = m.only ? 1 : b.params.count; p.aspect = b.params.aspect;
     if (!Number.isInteger(p.count) || p.count < 1 || p.count > 4) throw new Fail(400, 'Số ảnh phải từ 1 đến 4.');
     if (!ASPECTS.includes(p.aspect)) throw new Fail(400, 'Tỉ lệ khung không hợp lệ.');
+    if (b.params.label) p.label = str(b.params.label, 60);
+    if ([2, 3, 4].includes(b.params.grid)) p.grid = b.params.grid;
+    // Vùng khoanh: id ảnh gốc, khung đã cắt (c) và khung người dùng vẽ (r), tính theo tỉ lệ 0 đến 1.
+    const g = b.params.region, box = (a) => Array.isArray(a) && a.length === 4 && a.every((n) => typeof n === 'number' && n >= 0 && n <= 1);
+    if (g && box(g.c) && box(g.r) && (await getAssets(env, [g.id], b.project)).length) p.region = { id: str(g.id, 60), c: g.c, r: g.r };
   }
   const est = estimate(kind, b.model, p);
   if (est === null) throw new Fail(400, `${m.name} không hỗ trợ độ phân giải ${str(p.resolution, 10)}.`);
-  if (kind === 'video' && est > 0 && b.confirmed !== true) throw new Fail(400, 'Video cần được xác nhận chi phí trước khi chạy.');
+  if (kind !== 'image' && est > 0 && b.confirmed !== true) throw new Fail(400, 'Lệnh này cần được xác nhận chi phí trước khi chạy.');
   const assets = await getAssets(env, b.inputs, b.project);
-  if (!assets.length || assets.length > (kind === 'video' ? (m.noEnd ? 1 : 2) : Math.min(m.maxInputs || 99, 1 + MAX_REFS))) throw new Fail(400, `${m.name} nhận tối đa ${kind === 'video' ? (m.noEnd ? 1 : 2) : Math.min(m.maxInputs || 99, 1 + MAX_REFS)} ảnh đầu vào.`);
+  const max = kind === 'model' ? 1 : kind === 'video' ? (m.noEnd ? 1 : 2) : Math.min(m.maxInputs || 99, 1 + MAX_REFS);
+  if (!assets.length || assets.length > max) throw new Fail(400, `${m.name} nhận tối đa ${max} ảnh đầu vào.`);
+  if (m.only && Math.max(assets[0].w || 0, assets[0].h || 0) >= LONG_EDGE[p.resolution]) throw new Fail(400, `Ảnh gốc đã lớn hơn ${p.resolution}. Chọn độ phân giải cao hơn.`);
   const kl = m.provider === 'cf' && kleinSize(p.resolution, ratioOf(p, assets[0]));
   const units = kl ? +(m.units(kl.width, kl.height, assets.length) * p.count).toFixed(2) : 0;
   if (m.provider in PROVIDERS) await needKey(env, m.provider);
@@ -408,14 +432,14 @@ async function refresh(env, id) {
     if (r.status >= 500 && !st.error) { await env.DB.prepare(`UPDATE jobs SET status='running' WHERE id=?`).bind(id).run(); return; }
     if (!r.ok) return fail(env, id, await falFail(r));
     const d = await r.json();
-    const files = d.video ? [d.video] : d.images || [];
+    const mesh = d.model_glb || d.model_mesh, files = mesh ? [mesh] : d.video ? [d.video] : d.image ? [d.image] : d.images || [];
     if (!files.length) return fail(env, id, 'Model không trả về kết quả. Đổi prompt rồi chạy lại.');
     const units = parseFloat(r.headers.get('x-fal-billable-units'));
     const cost = d.usage?.cost ?? (j.model === 'gpt' && units > 0 ? units : null);
     for (const f of files) {
       const res = await fetch(f.url);
       if (!res.ok) throw new Error('download ' + res.status);
-      const type = d.video ? 'video/mp4' : ['image/png', 'image/jpeg', 'image/webp'].includes(f.content_type) ? f.content_type : 'image/png';
+      const type = mesh ? 'model/gltf-binary' : d.video ? 'video/mp4' : ['image/png', 'image/jpeg', 'image/webp'].includes(f.content_type) ? f.content_type : 'image/png';
       const aid = newId();
       const len = +res.headers.get('content-length');
       let body;
@@ -426,6 +450,7 @@ async function refresh(env, id) {
     await finish(env, j, saved, cost);
   } catch (e) {
     await Promise.all(saved.map((a) => env.FILES.delete(a.aid)));
+    if (/25 MB/.test(e.message)) return fail(env, id, e.message + ' Chọn độ phân giải thấp hơn.');
     // fal.ai chỉ giữ kết quả có hạn: thử lại trong 24 giờ rồi mới báo hỏng.
     if (now() - j.created_at > 864e5) return fail(env, id, 'Không tải được kết quả về kho: ' + e.message);
     await env.DB.prepare(`UPDATE jobs SET status='running' WHERE id=?`).bind(id).run();
@@ -503,7 +528,7 @@ async function api(request, env, me, url) {
       const a = await env.DB.prepare('SELECT * FROM assets WHERE id=?').bind(id).first();
       if (!a) throw new Fail(404, 'Không tìm thấy file.');
       const h = new Headers({ 'content-type': a.type, 'cache-control': 'private, max-age=31536000, immutable', 'accept-ranges': 'bytes', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'" });
-      if (q.has('dl')) h.set('content-disposition', `attachment; filename="${a.name.replace(/[^\w.-]/g, '_')}-${a.id.slice(0, 6)}.${a.type.split('/')[1].replace('jpeg', 'jpg')}"`);
+      if (q.has('dl')) h.set('content-disposition', `attachment; filename="${a.name.replace(/[^\w.-]/g, '_')}-${a.id.slice(0, 6)}.${a.type.split('/')[1].replace('jpeg', 'jpg').replace('gltf-binary', 'glb')}"`);
       const rm = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '');
       if (rm && (rm[1] || rm[2])) {
         const start = rm[1] ? +rm[1] : Math.max(0, a.size - +rm[2]);
@@ -546,7 +571,7 @@ async function api(request, env, me, url) {
       const need = (o) => { if (typeof o.prompt_en !== 'string' || o.prompt_en.length < 20) throw 0; return o; };
       const p = b.target === 'video'
         ? motionPrompt({ hasEnd: refs.length > 0, duration: +b.options?.duration || 5, camera: str(b.options?.camera, 200), notes: str(b.notes) })
-        : analyzePrompt({ target: ['sketch', 'screenshot', 'space', 'floorplan'].includes(b.target) ? b.target : 'general', nMain: main.length, nRefs: refs.length, notes: str(b.notes), options: b.options });
+        : analyzePrompt({ target: MODE_INFO[b.target] ? b.target : 'general', nMain: main.length, nRefs: refs.length, notes: str(b.notes), options: b.options });
       return json(await askLLM(env, me, b.project, 'analyze', [...main, ...refs], p, need));
     }
 
@@ -643,7 +668,7 @@ export default {
       const me = await whoami(request, env, ctx);
       if (isApi) return await api(request, env, me, url);
       const a = await env.ASSETS.fetch(request), r = new Response(a.body, a);
-      r.headers.set('content-security-policy', "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-ancestors 'none'");
+      r.headers.set('content-security-policy', "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'");
       r.headers.set('x-content-type-options', 'nosniff');
       return r;
     } catch (e) {

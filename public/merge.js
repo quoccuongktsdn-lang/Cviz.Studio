@@ -51,7 +51,7 @@ export async function panClip(url, endUrl, move, seconds, resolution, onProgress
   const short = resolution === '720p' ? 720 : 1080, r = Math.min(16 / 9, Math.max(9 / 16, a.width / a.height));
   const W = Math.round((r >= 1 ? short * r : short) / 2) * 2, H = Math.round((r >= 1 ? short : short / r) / 2) * 2;
   // [phóng đầu, phóng cuối, x đầu, x cuối, y đầu, y cuối]; x, y từ -1 đến 1 trong phần dư của ảnh
-  const M = { in: [1, 1.2, 0, 0, 0, 0], out: [1.2, 1, 0, 0, 0, 0], left: [1.16, 1.16, 1, -1, 0, 0], right: [1.16, 1.16, -1, 1, 0, 0], orbit: [1.12, 1.24, -1, 1, 0, 0], up: [1.2, 1.2, 0, 0, 1, -1], drone: [1.3, 1.08, 0, 0, -1, 0.4], light: [1.02, 1.05, 0, 0, 0, 0] }[move] || [1, 1.2, 0, 0, 0, 0];
+  const M = { in: [1, 1.2, 0, 0, 0, 0], out: [1.2, 1, 0, 0, 0, 0], left: [1.16, 1.16, 1, -1, 0, 0], right: [1.16, 1.16, -1, 1, 0, 0], orbit: [1.12, 1.24, -1, 1, 0, 0], up: [1.2, 1.2, 0, 0, 1, -1], drone: [1.3, 1.08, 0, 0, -1, 0.4], light: [1.02, 1.05, 0, 0, 0, 0], still: [1, 1, 0, 0, 0, 0] }[move] || [1, 1.2, 0, 0, 0, 0];
   const canvas = new OffscreenCanvas(W, H), g = canvas.getContext('2d', { alpha: false }), fps = 24, n = Math.round(seconds * fps), bitrate = Math.round(W * H * fps * 0.2);
   g.imageSmoothingQuality = 'high';
   const codec = await getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9', 'av1'], { width: W, height: H, bitrate });
