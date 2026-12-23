@@ -205,6 +205,40 @@ async function runKlein(env, j, p, assets) {
   return out;
 }
 
+// Gọi thẳng Google bằng khóa của chủ app.
+async function runGoogle(env, j, p, assets) {
+  const key = await needKey(env, 'google'), out = [];
+  const imgs = await Promise.all(assets.map(async (a) => {
+    const o = await env.FILES.get(a.id);
+    if (!o) throw new Fail(404, 'Không tìm thấy ảnh đầu vào.');
+    return { type: 'image', mime_type: a.type, data: Buffer.from(await o.arrayBuffer()).toString('base64') };
+  }));
+  const body = JSON.stringify({
+    model: IMAGE_MODELS[j.model].endpoint, store: false, input: [...imgs, { type: 'text', text: p.prompt }], generation_config: { thinking_level: 'high' },
+    response_format: { type: 'image', mime_type: 'image/jpeg', image_size: p.resolution, ...(p.aspect !== 'auto' && { aspect_ratio: p.aspect }) },
+  });
+  for (let n = 0; n < p.count; n++) {
+    const r = await fetch(`${env.GEMINI_BASE || 'https://generativelanguage.googleapis.com'}/v1beta/interactions`, { method: 'POST', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' }, body });
+    if (!r.ok) {
+      if (out.length) break;
+      const t = await r.text(); let d = t; try { d = JSON.parse(t).error?.message || t; } catch {}
+      d = String(d).slice(0, 300);
+      if (r.status === 429 || /billing|prepa|credit|quota|free tier/i.test(d)) throw new Fail(502, 'Google chưa cho khóa này chạy Nano Banana 3. Kiểm tra trong AI Studio: dự án đã bật thanh toán, số dư trả trước lớn hơn $0 và đã nhận tín dụng tháng. Chi tiết: ' + d);
+      if (r.status === 401 || r.status === 403) throw new Fail(502, 'Google không nhận khóa này. Kiểm tra lại ở mục Model và khóa API.');
+      throw new Fail(502, `Google báo lỗi ${r.status}: ${d}`);
+    }
+    // Lấy ảnh cuối cùng trong kết quả, bỏ qua ảnh nháp ở phần suy nghĩ.
+    const d = await r.json(); let img = null;
+    const parts = d.steps ? d.steps.filter((s) => s.type === 'model_output').flatMap((s) => s.content || []) : d.outputs || [];
+    for (const c of parts) if (c?.type === 'image' && c.data) img = c;
+    img ||= d.output_image?.data ? d.output_image : null;
+    if (!img) { if (out.length) break; throw new Fail(502, 'Google không trả về ảnh, thường do bộ lọc nội dung. Đổi prompt hoặc ảnh rồi chạy lại.'); }
+    const b = Buffer.from(img.data, 'base64');
+    out.push({ body: b, type: b[0] === 0x89 ? 'image/png' : b[0] === 0x52 ? 'image/webp' : 'image/jpeg', w: null, h: null });
+  }
+  return out;
+}
+
 async function runLtx(env, j, p, assets) {
   const base = env.HF_SPACE || 'https://lightricks-ltx-2-5.hf.space', token = await needKey(env, 'hf'), h = { authorization: 'Bearer ' + token };
   const src = await env.FILES.get(assets[0].id);
@@ -261,9 +295,10 @@ export class Runner extends DurableObject {
       const j = await rawJob(env, id), saved = [];
       try {
         const p = JSON.parse(j.params), assets = await getAssets(env, JSON.parse(j.inputs), j.project);
-        const outs = await (j.kind === 'video' ? runLtx : runKlein)(env, j, p, assets);
+        const prov = (j.kind === 'video' ? VIDEO_MODELS : IMAGE_MODELS)[j.model].provider;
+        const outs = await { hf: runLtx, cf: runKlein, google: runGoogle }[prov](env, j, p, assets);
         for (const o of outs) { const aid = newId(), put = await env.FILES.put(aid, o.body, { httpMetadata: { contentType: o.type } }); saved.push({ aid, type: o.type, size: put.size, w: o.w, h: o.h }); }
-        await finish(env, j, saved, 0);
+        await finish(env, j, saved, j.est > 0 ? +(j.est * saved.length / (p.count || 1)).toFixed(4) : 0);
       } catch (e) {
         if (!(e instanceof Fail)) console.error(e.stack || e);
         await Promise.all(saved.map((a) => env.FILES.delete(a.aid)));
@@ -310,12 +345,12 @@ async function createJob(env, me, b) {
   if (!assets.length || assets.length > (kind === 'video' ? (m.noEnd ? 1 : 2) : Math.min(m.maxInputs || 99, 1 + MAX_REFS))) throw new Fail(400, `${m.name} nhận tối đa ${kind === 'video' ? (m.noEnd ? 1 : 2) : Math.min(m.maxInputs || 99, 1 + MAX_REFS)} ảnh đầu vào.`);
   const kl = m.provider === 'cf' && kleinSize(p.resolution, ratioOf(p, assets[0]));
   const units = kl ? +(m.units(kl.width, kl.height, assets.length) * p.count).toFixed(2) : 0;
-  if (m.provider === 'fal' || m.provider === 'hf') await needKey(env, m.provider);
+  if (m.provider in PROVIDERS) await needKey(env, m.provider);
   if (m.provider === 'local') return saveLocal(env, me, b, p, assets);
   const id = newId();
   await reserve(env, { units, id, project: b.project, kind, mode: b.mode, model: b.model, params: p, inputs: b.inputs, shot: b.shot ? str(b.shot, 100) : null, est, by: me.email });
   try {
-    if (m.free) {
+    if (m.provider !== 'fal') {
       if (m.provider === 'cf') await Promise.all(assets.map(async (a) => { if (!(await env.FILES.head(a.id + '.s'))) throw new Fail(409, 'Thiếu bản thu nhỏ của ảnh. Tải lại trang rồi chạy lại.'); }));
       await env.DB.prepare(`UPDATE jobs SET status='running' WHERE id=?`).bind(id).run();
       await env.RUNNER.get(env.RUNNER.idFromName(id)).start(id);
@@ -408,6 +443,7 @@ async function testKey(env, provider, key) {
     fal: [`${env.FAL_REST || 'https://rest.fal.ai'}/storage/upload/initiate?storage_type=fal-cdn-v3`, { method: 'POST', headers: { authorization: 'Key ' + key, 'content-type': 'application/json' }, body: JSON.stringify({ content_type: 'image/png', file_name: 'test.png' }) }],
     hf: [`${env.HF_API || 'https://huggingface.co'}/api/whoami-v2`, { headers: { authorization: 'Bearer ' + key } }],
     gemini: [`${env.GEMINI_BASE || 'https://generativelanguage.googleapis.com'}/v1beta/models?pageSize=1`, { headers: { 'x-goog-api-key': key } }],
+    google: [`${env.GEMINI_BASE || 'https://generativelanguage.googleapis.com'}/v1beta/models?pageSize=1`, { headers: { 'x-goog-api-key': key } }],
   }[provider];
   let r;
   try { r = await fetch(url, init); } catch { throw new Fail(502, `Chưa kết nối được tới ${PROVIDERS[provider].name}. Thử lại sau ít phút.`); }

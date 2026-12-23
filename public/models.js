@@ -25,8 +25,13 @@ export const IMAGE_MODELS = {
     name: 'FLUX.2 klein 9B', note: 'Đẹp hơn bản 4B, chỉ khoảng 6 ảnh 1K mỗi ngày', provider: 'cf', free: true, maxInputs: 4,
     endpoint: '@cf/black-forest-labs/flux-2-klein-9b', units: klein9, price: { '1K': 0, '2K': 0 },
   },
+  gnano: {
+    name: 'Nano Banana 3 (Google)', note: 'Dùng khóa Google của bạn, trừ vào tín dụng gói AI Pro. Tới 4K', provider: 'google',
+    endpoint: 'gemini-nano-banana-3',
+    price: { '1K': 0.04, '2K': 0.06, '4K': 0.125 },
+  },
   nano: {
-    name: 'Nano Banana 3', note: 'Giữ hình khối tốt, xuất tới 8K', provider: 'fal',
+    name: 'Nano Banana 3 (fal.ai)', note: 'Giữ hình khối tốt, xuất tới 8K', provider: 'fal',
     endpoint: 'google/nano-banana-3/edit',
     // token ảnh đầu ra theo cỡ × $35,294 / 1 triệu, cộng phần ảnh vào và suy luận
     price: { '1K': 0.05, '2K': 0.07, '4K': 0.15, '8K': 0.42 },
@@ -60,9 +65,10 @@ export const VIDEO_MODELS = {
 };
 
 export const PROVIDERS = {
-  fal: { name: 'fal.ai', paid: true, url: 'https://fal.ai/dashboard/keys', use: 'Nano Banana 3, GPT Image 2.6, Kling 4.5 và Seedance 2.5' },
+  google: { name: 'Google trả phí', paid: true, url: 'https://aistudio.google.com/apikey', use: 'Nano Banana 3 gọi thẳng Google. Gói Google AI Pro có tín dụng API mỗi tháng: vào AI Studio bấm Claim monthly credits, bật thanh toán, rồi tạo khóa' },
+  fal: { name: 'fal.ai', paid: true, url: 'https://fal.ai/dashboard/keys', use: 'GPT Image 2.6, Nano Banana 3, Kling 4.5 và Seedance 2.5' },
   hf: { name: 'Hugging Face', url: 'https://huggingface.co/settings/tokens', use: 'video AI miễn phí LTX-2.5. Tạo token loại Read' },
-  gemini: { name: 'Google Gemini', url: 'https://aistudio.google.com/apikey', use: 'đọc ảnh và viết kịch bản tốt hơn. Dùng dự án chưa bật thanh toán để không bị tính tiền' },
+  gemini: { name: 'Google Gemini miễn phí', url: 'https://aistudio.google.com/apikey', use: 'đọc ảnh và viết kịch bản tốt hơn. Dùng dự án chưa bật thanh toán để không bị tính tiền' },
 };
 
 export const ASPECTS = ['auto', '16:9', '3:2', '4:3', '1:1', '4:5', '3:4', '9:16', '21:9'];

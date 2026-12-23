@@ -266,7 +266,7 @@ function drawImagePanel() {
       if (!e.target.checked) m.models = m.models.filter((y) => y !== k);
       else if (await ensureKey(x.provider)) m.models = [...m.models, k];
       drawModels(); foot();
-    } }), h('span', {}, x.name), h('small', {}, !ok ? `Không hỗ trợ ${m.resolution}.` : `${x.note}.${p ? ` Khoảng ${usd(p)} mỗi ảnh.` : ''}${x.provider === 'fal' && !S.me.has.fal ? ' Cần khóa fal.ai.' : ''}`));
+    } }), h('span', {}, x.name), h('small', {}, !ok ? `Không hỗ trợ ${m.resolution}.` : `${x.note}.${p ? ` Khoảng ${usd(p)} mỗi ảnh.` : ''}${PROVIDERS[x.provider] && !S.me.has[x.provider] ? ` Cần khóa ${PROVIDERS[x.provider].name}.` : ''}`));
   };
   const drawModels = () => models.replaceChildren(...[['Miễn phí', true], ['Trả phí', false]].flatMap(([t, f]) => [h('span', { class: 'lab' }, t), ...Object.entries(IMAGE_MODELS).filter(([, x]) => !!x.free === f).map(modelRow)]));
   const opt = (k) => (v) => { m.opts[k] = v; sync(); };
@@ -499,7 +499,7 @@ async function drawKeys() {
       h('div', { class: 'row' }, h('button', { class: 'btn go', onclick: act('Đang chạy thử…', selfTest) }, 'Chạy thử mọi tính năng miễn phí')), h('div', { id: 'test', 'aria-live': 'polite' })),
     row('hf'), row('gemini'),
     h('div', { class: 'prov' }, h('h2', {}, 'Model đọc ảnh, viết prompt và kịch bản'), h('div', { style: 'display:grid;gap:10px' }, Object.entries(LLMS).map(([k, x]) => h('label', { class: 'check' }, h('input', { type: 'radio', name: 'llm', checked: d.llm === k, disabled: !has(x.provider), onchange: async () => { try { await api('PUT', 'llm', { llm: k }); await refreshMe(); toast('Đã chọn ' + x.name + '.'); } catch (e) { toast(e.message, true); drawKeys(); } } }), h('span', {}, x.name), h('small', {}, x.note + (has(x.provider) ? '' : ` Cần khóa ${PROVIDERS[x.provider].name}.`)))))),
-    h('h1', { style: 'margin-top:10px' }, 'Model trả phí'), row('fal')));
+    h('h1', { style: 'margin-top:10px' }, 'Model trả phí'), row('google'), row('fal')));
 }
 
 // Chạy lần lượt mọi tính năng bằng model miễn phí với hình mẫu, báo từng bước đạt hay lỗi.
