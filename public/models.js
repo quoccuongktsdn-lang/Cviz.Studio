@@ -80,7 +80,7 @@ export const VIDEO_MODELS = {
 
 export const PROVIDERS = {
   google: { name: 'Google trả phí', paid: true, url: 'https://aistudio.google.com/apikey', use: 'Nano Banana 3 gọi thẳng Google. Gói Google AI Pro có tín dụng API mỗi tháng: vào AI Studio bấm Claim monthly credits, bật thanh toán, rồi tạo khóa' },
-  fal: { name: 'fal.ai', paid: true, url: 'https://fal.ai/dashboard/keys', use: 'GPT Image 2.6, Nano Banana 3, Kling 4.5 và Seedance 2.5' },
+  fal: { name: 'fal.ai', paid: true, url: 'https://fal.ai/dashboard/keys', use: 'GPT Image 2.6, Nano Banana 3, SeedVR2, TRELLIS.2, Kling 4.5 và Seedance 2.5' },
   hf: { name: 'Hugging Face', url: 'https://huggingface.co/settings/tokens', use: 'video AI LTX-2.5 và ảnh thành 3D TRELLIS.2, đều miễn phí. Tạo token loại Read' },
   gemini: { name: 'Google Gemini miễn phí', url: 'https://aistudio.google.com/apikey', use: 'đọc ảnh và viết kịch bản tốt hơn. Dùng dự án chưa bật thanh toán để không bị tính tiền' },
 };
