@@ -121,7 +121,7 @@ export const MODE_INFO = {
     fields: [['notes', 'Yêu cầu thêm', 'Ví dụ: gạch 10×20 cm, ron xám']],
   },
   upscale: {
-    title: 'Nâng độ nét', drop: 'Thả ảnh cần phóng to hoặc làm nét vào đây', refs: false, noAI: true, models: ['seedvr', 'gnano', 'nano', 'klein4', 'klein9'], resolution: '2K',
+    title: 'Nâng độ nét', drop: 'Thả ảnh cần phóng to hoặc làm nét vào đây', refs: false, noAI: true, models: ['seedvr', 'flow', 'gnano', 'nano', 'klein4', 'klein9'], resolution: '2K',
     hint: 'SeedVR2 phóng to mà không đổi nội dung. Các model còn lại vẽ lại ảnh nên có thể lệch chi tiết nhỏ.',
     selects: [['amount', 'Mức can thiệp (không áp dụng cho SeedVR2)', [['low', 'Chỉ làm nét', 'Only increase sharpness and resolution. Do not change any object, edge, colour or light.'], ['mid', 'Thêm chi tiết vật liệu', 'Increase resolution and add believable fine texture to existing materials and plants, without changing any object, layout, colour or light.']]]],
     fields: [['notes', 'Yêu cầu thêm', 'Ví dụ: làm rõ vân gỗ và lá cây']],

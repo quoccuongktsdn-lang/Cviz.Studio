@@ -380,6 +380,10 @@ async function createJob(env, me, b) {
   if (m.provider === 'local') return saveLocal(env, me, b, p, assets);
   const id = newId();
   await reserve(env, { units, id, project: b.project, kind, mode: b.mode, model: b.model, params: p, inputs: b.inputs, shot: b.shot ? str(b.shot, 100) : null, est, by: me.email });
+  if (m.provider === 'hand') {
+    await env.DB.prepare(`UPDATE jobs SET status='waiting' WHERE id=?`).bind(id).run();
+    return getJob(env, id);
+  }
   try {
     if (m.provider !== 'fal') {
       if (m.provider === 'cf') await Promise.all(assets.map(async (a) => { if (!(await env.FILES.head(a.id + '.s'))) throw new Fail(409, 'Thiếu bản thu nhỏ của ảnh. Tải lại trang rồi chạy lại.'); }));
@@ -398,6 +402,19 @@ async function createJob(env, me, b) {
     await env.DB.prepare(`UPDATE jobs SET status='failed', error=? WHERE id=?`).bind(String(e.message).slice(0, 500), id).run();
     throw e;
   }
+  return getJob(env, id);
+}
+
+// Ảnh người dùng tạo trong Google Flow rồi đưa về cho một lượt đang chờ.
+async function handResult(env, me, id, list) {
+  const j = await getJob(env, id), ids = [...new Set(Array.isArray(list) ? list.map((x) => str(x, 60)) : [])];
+  if (j.status !== 'waiting') throw new Fail(409, 'Lượt này đã có kết quả.');
+  if (!ids.length || ids.length > 4) throw new Fail(400, 'Mỗi lượt nhận từ 1 đến 4 ảnh.');
+  const { results } = await env.DB.prepare(`SELECT id FROM assets WHERE project=? AND job IS NULL AND created_by=? AND type LIKE 'image/%' AND id IN (${ids.map(() => '?').join()})`).bind(j.project, me.email, ...ids).all();
+  if (results.length !== ids.length) throw new Fail(400, 'Không tìm thấy ảnh vừa tải lên.');
+  const r = await env.DB.prepare(`UPDATE jobs SET status='done', cost=0, outputs=? WHERE id=? AND status='waiting'`).bind(JSON.stringify(ids), id).run();
+  if (!r.meta.changes) throw new Fail(409, 'Lượt này đã có kết quả.');
+  await env.DB.batch(ids.map((a) => env.DB.prepare('UPDATE assets SET job=? WHERE id=?').bind(id, a)));
   return getJob(env, id);
 }
 
@@ -594,6 +611,7 @@ async function api(request, env, me, url) {
     case 'POST jobs': return json(await createJob(env, me, await body()));
     case 'GET jobs': return json((await env.DB.prepare(`SELECT * FROM jobs WHERE project=? AND kind!='text' ORDER BY created_at DESC LIMIT 300`).bind(q.get('project')).all()).results.map(shape));
     case 'GET jobs/:id': await refresh(env, id); return json(await getJob(env, id));
+    case 'PUT jobs/:id': return json(await handResult(env, me, id, (await body()).outputs));
     case 'DELETE jobs/:id': {
       const j = await getJob(env, id);
       if (j.by !== me.email) ownerOnly(me);

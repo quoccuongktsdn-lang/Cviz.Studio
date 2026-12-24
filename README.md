@@ -9,6 +9,7 @@ App render kiến trúc bằng AI cho CvizStudio và team. Bản chạy thật: 
 - **Chạy nền:** Durable Object `Runner` và cron mỗi 2 phút.
 - **Đăng nhập:** Cloudflare Access, app tự xác minh JWT rồi đối chiếu danh sách thành viên.
 - **Giao diện:** HTML, CSS, JavaScript thuần. mediabunny ghép video, model-viewer xem 3D.
+- **Google Flow:** không có API, nên app chỉ chuẩn bị ảnh và prompt rồi nhận ảnh về (trạng thái `waiting`).
 - **Model AI:** Workers AI (miễn phí), Hugging Face, Google, fal.ai. Khóa nhập trong app và được mã hóa AES-GCM trước khi lưu.
 
 ## Cấu trúc

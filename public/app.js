@@ -28,13 +28,16 @@ const S = { me: null, projects: [], pid: null, tab: 'screenshot', jobs: [], asse
 const TABS = [
   ...GROUPS.flatMap(([g, ks]) => [[g], ...ks.map((k) => [k, MODE_INFO[k]?.title || { sync: 'Đồng bộ nhiều ảnh', model3d: 'Ảnh thành 3D' }[k]])]),
   ['Video'], ['board', 'Kịch bản video'], ['video', 'Video từ ảnh'],
+  ['Google'], ['flow', 'Google Flow'],
   ['Dự án'], ['analyze', 'Phân tích ảnh'], ['library', 'Thư viện'], ['Quản lý', '', true], ['keys', 'Model và khóa API', true], ['members', 'Thành viên', true],
 ];
 const nameOf = (m) => (IMAGE_MODELS[m] || VIDEO_MODELS[m] || MESH_MODELS[m])?.name || m;
 
+// Mặc định dùng Google Flow, lưu riêng trên từng máy.
+const flowFirst = () => store.get('cviz-flow') === '1';
 function freshModes() {
   const m = {};
-  for (const [k, info] of Object.entries(MODE_INFO)) m[k] = { main: null, refs: [], opts: Object.fromEntries(info.selects.map((s) => [s[0], s[2][0][0]])), prompt: '', dirty: false, models: ['klein4'], resolution: info.resolution || '1K', count: 1, aspect: info.aspect || 'auto', sel: null, seed: null, slots: {}, multi: [...(info.multi?.def || [])], region: null };
+  for (const [k, info] of Object.entries(MODE_INFO)) m[k] = { main: null, refs: [], opts: Object.fromEntries(info.selects.map((s) => [s[0], s[2][0][0]])), prompt: '', dirty: false, models: [flowFirst() && (!info.models || info.models.includes('flow')) ? 'flow' : 'klein4'], resolution: info.resolution || '1K', count: 1, aspect: info.aspect || 'auto', sel: null, seed: null, slots: {}, multi: [...(info.multi?.def || [])], region: null };
   m.sync = { hero: null, images: [], kind: 'raw', notes: '', model: 'klein9', resolution: '1K' };
   m.model3d = { main: null, model: 'trellis', resolution: '1024', sel: null };
   m.video = { main: null, end: null, model: 'pan', resolution: '1080p', duration: 5, audio: false, camera: 'auto', effect: 'none', notes: '', prompt: '', dirty: false, sel: null };
@@ -246,7 +249,7 @@ function drawView() {
 
   const strip = h('div', { class: 'strip' }, jobsHere().map((j) => j.status === 'done'
     ? j.outputs.map((o) => h('button', { class: 'shot', 'aria-pressed': String(m.sel === o), 'aria-label': `Mở kết quả ${nameOf(j.model)} ${when(j.at)}`, onclick: () => { m.sel = o; keepScroll(drawView); } }, h('span', { class: 'im' }, pic(o, j.kind)), h('small', {}, j.params.label || nameOf(j.model))))
-    : h('button', { class: 'shot', onclick: () => j.status === 'failed' && showFail(j) }, h('span', { class: 'im ' + (j.status === 'running' ? 'run' : 'err') }, j.status === 'running' ? 'Đang chạy' : 'Bị lỗi, xem lý do'), h('small', {}, j.params.label || nameOf(j.model)))));
+    : h('button', { class: 'shot', onclick: () => (j.status === 'failed' ? showFail(j) : j.status === 'waiting' && flowSheet(j)) }, h('span', { class: 'im ' + (j.status === 'running' ? 'run' : j.status === 'waiting' ? '' : 'err') }, j.status === 'running' ? 'Đang chạy' : j.status === 'waiting' ? 'Chờ ảnh từ Flow, bấm để mở' : 'Bị lỗi, xem lý do'), h('small', {}, j.params.label || nameOf(j.model)))));
   main.replaceChildren(vp, tools, strip);
 }
 const pic = (id, kind) => (kind === 'video' ? h('video', { src: file(id) + '#t=0.1', preload: 'metadata', muted: true }) : kind === 'model' ? 'Mô hình 3D' : h('img', { src: file(id), alt: '', loading: 'lazy' }));
@@ -329,13 +332,15 @@ function drawImagePanel() {
     const rs = await Promise.allSettled(runs().flatMap((r) => ms.map((model) => api('POST', 'jobs', { project: S.pid, kind: 'image', mode: tab, model, inputs, params: { prompt: m.prompt + r.line, resolution: m.resolution, count: m.count, aspect: cut ? 'auto' : m.aspect, label: r.label, region: cut?.region, grid: tab === 'story' ? +m.opts.grid : undefined, seed: m.seed ?? undefined, ui: packImage(m, r.key) } }))));
     rs.forEach((r) => (r.status === 'fulfilled' ? S.jobs.unshift(r.value) : toast(r.reason.message, true)));
     await refreshMe(); if (S.tab === tab) { drawView(); showView(); }
+    const wait = rs.find((r) => r.value?.status === 'waiting')?.value; if (wait && S.tab === tab) flowSheet(wait);
   }) }, 'Render');
   const foot = () => {
     est.textContent = money(total());
     const used = m.models.filter((k) => IMAGE_MODELS[k].price[m.resolution] !== undefined), none = !used.length;
     const many = used.some((k) => IMAGE_MODELS[k].maxInputs && extra().length + 1 > IMAGE_MODELS[k].maxInputs), n = runs().length;
     const lack = (info.slots || []).find((s) => s[3] && !m.slots[s[0]]), pick = info.multi?.need && !m.multi.length;
-    go.textContent = n > 1 ? `Render ${n} phương án` : 'Render';
+    const hand = used.length > 0 && used.every((k) => IMAGE_MODELS[k].provider === 'hand');
+    go.textContent = hand ? (n > 1 ? `Chuẩn bị ${n} lượt cho Flow` : 'Chuẩn bị cho Flow') : n > 1 ? `Render ${n} phương án` : 'Render';
     const sz = kleinSize(m.resolution, m.aspect === 'auto' ? (m.main?.w || 1) / (m.main?.h || 1) : m.aspect.split(':').reduce((a, b) => a / b));
     const need = used.reduce((s, k) => s + (IMAGE_MODELS[k].units?.(sz.width, sz.height, 1 + extra().length) || 0) * m.count * n, 0), left = Math.max(0, FREE_UNITS - S.me.units);
     quota.hidden = !need; quota.textContent = `Lượt miễn phí hôm nay còn đủ khoảng ${Math.floor(left / (need || 1))} lần chạy như thế này.`;
@@ -430,6 +435,59 @@ function drawVideoPanel() {
   sync();
 }
 
+// ---------- Google Flow ----------
+// Flow không có API, nên app chuẩn bị ảnh và prompt, người dùng tạo trong Flow rồi đưa ảnh về. App không giữ mật khẩu hay phiên Google.
+const flowMail = () => (store.get('cviz-gmail') || '').trim();
+const flowUrl = () => 'https://flow.google.com/' + (flowMail() ? '?authuser=' + encodeURIComponent(flowMail()) : '');
+const flowWaiting = () => S.jobs.filter((j) => j.status === 'waiting');
+async function copyText(t, box) {
+  try { await navigator.clipboard.writeText(t); } catch { box.focus(); box.select(); if (!document.execCommand('copy')) throw new Error('Trình duyệt không cho sao chép. Bấm giữ ô prompt để chép tay.'); }
+}
+async function flowSheet(j) {
+  const p = j.params, tab = j.mode, name = [MODE_INFO[tab]?.title || 'Đồng bộ nhiều ảnh', p.label].filter(Boolean).join(', ');
+  const box = h('textarea', { class: 'long', readOnly: true, rows: 5, style: 'min-height:110px', value: p.prompt, 'aria-label': 'Prompt' });
+  const take = async (files) => {
+    const imgs = files.filter((f) => f.type.startsWith('image/')).slice(0, 4); if (!imgs.length) return;
+    const ids = []; for (const f of imgs) ids.push((await upload(f)).id);
+    const done = await api('PUT', 'jobs/' + j.id, { outputs: ids }), i = S.jobs.findIndex((x) => x.id === j.id);
+    if (i >= 0) S.jobs[i] = done;
+    for (const a of S.assets) if (ids.includes(a.id)) a.job = j.id;
+    dlg.close(); toast('Đã đưa ảnh vào dự án.');
+    if (S.modes[tab] && 'sel' in S.modes[tab]) S.modes[tab].sel = ids[0];
+    if (S.tab === 'flow' && S.modes[tab]) { S.tab = tab; drawRail(); }
+    draw(); const next = flowWaiting().find((x) => x.mode === tab); if (next) toast(`Còn ${flowWaiting().filter((x) => x.mode === tab).length} lượt đang chờ ảnh ở chức năng này.`);
+  };
+  const share = h('button', { type: 'button', class: 'btn', hidden: true }, 'Gửi ảnh và prompt sang app khác');
+  dlg.className = 'big'; dlg.onclose = null;
+  dlg.replaceChildren(h('div', { class: 'flow', onpaste: (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); take(f).catch((x) => toast(x.message, true)); } } },
+    h('h2', {}, name), h('p', { class: 'note' }, 'Làm lần lượt bốn bước. Có thể đóng app giữa chừng, lượt này vẫn chờ ở đây.'),
+    h('ol', {},
+      h('li', {}, h('b', {}, j.inputs.length > 1 ? `Lưu ${j.inputs.length} ảnh, giữ đúng thứ tự` : 'Lưu ảnh gốc'), h('div', { class: 'thumbs' }, j.inputs.map((id, i) => h('a', { class: 'th', href: file(id) + '?dl', 'aria-label': 'Lưu ảnh ' + (i + 1) }, h('img', { src: file(id), alt: '' }), h('i', {}, `${i + 1}. Lưu`)))), share),
+      h('li', {}, h('b', {}, 'Sao chép prompt'), box, h('div', {}, h('button', { type: 'button', class: 'btn', onclick: act('', async (b) => { await copyText(p.prompt, box); toast('Đã sao chép prompt.'); b.classList.add('ok'); }) }, 'Sao chép prompt'))),
+      h('li', {}, h('b', {}, 'Tạo ảnh trong Flow'), h('p', { class: 'note' }, `Tạo dự án mới, chọn ảnh và Nano Banana 3, tỉ lệ ${p.aspect === 'auto' ? 'giống ảnh gốc' : p.aspect}. Thêm ${j.inputs.length > 1 ? 'các ảnh theo thứ tự' : 'ảnh vừa lưu'}, dán prompt rồi tạo. Ưng ảnh nào thì tải ảnh đó về máy.`), h('div', {}, h('a', { class: 'btn', href: flowUrl(), target: '_blank', rel: 'noopener' }, 'Mở Google Flow')), !flowMail() && h('p', { class: 'note' }, 'Có nhiều Gmail trên máy? Điền Gmail ở mục Google Flow để mở đúng tài khoản.')),
+      h('li', {}, h('b', {}, 'Đưa ảnh về dự án'), h('div', {}, h('button', { type: 'button', class: 'btn go', onclick: act('Đang tải lên…', async () => take(await chooseFiles(true))) }, 'Chọn ảnh vừa tải')))),
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: () => { dlg.close(); removeJob(j, true); } }, 'Bỏ lượt này'), h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Để sau'))));
+  dlg.showModal();
+  // Điện thoại có thể gửi thẳng ảnh kèm prompt sang app Gemini. Tải sẵn ảnh vì lệnh chia sẻ phải chạy ngay khi bấm.
+  if (navigator.canShare) try {
+    const files = await Promise.all(j.inputs.map(async (id, i) => { const b = await (await fetch(file(id))).blob(); return new File([b], `anh-${i + 1}.${b.type.split('/')[1].replace('jpeg', 'jpg')}`, { type: b.type }); }));
+    if (navigator.canShare({ files, text: p.prompt })) { share.hidden = false; share.onclick = () => navigator.share({ files, text: p.prompt }).catch((e) => e.name !== 'AbortError' && toast('Không gửi được sang app khác. Dùng các bước bên dưới.', true)); }
+  } catch { /* Không chia sẻ được thì vẫn còn các bước làm tay. */ }
+}
+function drawFlow() {
+  const mail = h('input', { type: 'email', id: 'gmail', autocomplete: 'email', value: flowMail(), placeholder: 'ten@gmail.com', oninput: (e) => { store.set('cviz-gmail', e.target.value.trim()); open.href = flowUrl(); } });
+  const open = h('a', { class: 'btn go', href: flowUrl(), target: '_blank', rel: 'noopener' }, 'Mở Google Flow'), wait = flowWaiting();
+  main.replaceChildren(h('div', { class: 'page' }, h('h1', {}, 'Google Flow'),
+    h('p', {}, 'Dùng Nano Banana 3 miễn phí bằng Gmail của bạn cho mọi chức năng ảnh. Google không cho app khác chạy Flow thay bạn, nên app chuẩn bị ảnh và prompt, bạn tạo trong Flow rồi đưa ảnh về đúng dự án.'),
+    h('div', { class: 'prov' }, h('h2', {}, 'Gmail của bạn'), h('label', { class: 'f', style: 'max-width:380px' }, h('span', {}, 'Gmail dùng cho Flow'), mail), h('p', { class: 'note' }, 'Chỉ để mở đúng tài khoản, lưu trên máy này. App không hỏi và không giữ mật khẩu. Nếu cần đăng nhập, bạn làm trên trang của Google.'), h('div', { class: 'row' }, open)),
+    h('div', { class: 'prov' }, h('h2', {}, 'Dùng cho các chức năng'), h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: flowFirst(), onchange: (e) => {
+      store.set('cviz-flow', e.target.checked ? '1' : '0');
+      for (const [k, info] of Object.entries(MODE_INFO)) if (!info.models || info.models.includes('flow')) S.modes[k].models = [e.target.checked ? 'flow' : 'klein4'];
+      toast(e.target.checked ? 'Mọi chức năng ảnh sẽ dùng Google Flow.' : 'Đã trở về FLUX.2 klein miễn phí.');
+    } }), h('span', {}, 'Chọn sẵn Google Flow cho mọi chức năng ảnh'), h('small', {}, 'Vẫn đổi được model ở từng chức năng.'))),
+    h('div', { class: 'prov' }, h('h2', {}, `Đang chờ ảnh${wait.length ? ` (${wait.length})` : ''}`), wait.length ? h('div', { class: 'grid' }, wait.map((j) => h('button', { class: 'cell', onclick: () => flowSheet(j) }, h('span', { class: 'im' }, h('img', { src: file(j.inputs[0]), alt: '', loading: 'lazy' })), h('small', {}, [MODE_INFO[j.mode]?.title || 'Đồng bộ', j.params.label].filter(Boolean).join(', ')), h('small', {}, when(j.at))))) : h('p', { class: 'note' }, 'Chưa có lượt nào. Mở một chức năng, chọn model Nano Banana 3 trong Google Flow rồi bấm Render.'))));
+}
+
 // ---------- Khoanh vùng, ghép lại, tách ô ----------
 const loadImg = async (id) => { const r = await fetch(file(id)); if (!r.ok) throw new Error('Không tải được ảnh. Tải lại trang rồi thử lại.'); return createImageBitmap(await r.blob()); };
 // Lưu canvas không nén mất dữ liệu, để sửa nhiều lần mà ảnh không xuống cấp.
@@ -447,6 +505,8 @@ function regionTool(stage, img, m) {
   const fit = () => { if (!img.naturalWidth || !stage.isConnected) return; const W = stage.clientWidth, H = stage.clientHeight, k = Math.min(W / img.naturalWidth, H / img.naturalHeight), w = img.naturalWidth * k, hh = img.naturalHeight * k; R = { x: (W - w) / 2, y: (H - hh) / 2, w, h: hh }; show(); };
   img.addEventListener('load', fit); new ResizeObserver(fit).observe(stage);
   const at = (e) => { const b = layer.getBoundingClientRect(), c = (v) => Math.min(1, Math.max(0, v)); return [c((e.clientX - b.left - R.x) / R.w), c((e.clientY - b.top - R.y) / R.h)]; };
+  // Không để trình duyệt coi việc kéo khung là vuốt, nếu không lần chạm kế tiếp sẽ bị nuốt mất.
+  layer.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
   layer.onpointerdown = (e) => {
     if (!R || e.button) return; e.preventDefault(); layer.setPointerCapture(e.pointerId); const s = at(e), had = m.region;
     layer.onpointermove = (v) => { const p = at(v); m.region = [Math.min(s[0], p[0]), Math.min(s[1], p[1]), Math.abs(p[0] - s[0]), Math.abs(p[1] - s[1])]; show(); };
@@ -523,7 +583,7 @@ function drawSyncMain() {
     m.images.length > 0 && h('div', { class: 'grid pairs' }, m.images.map((a) => {
       const j = syncJob(m, a), out = j?.outputs[0];
       return h('div', {}, h('span', { class: 'im' }, h('img', { src: file(a.id), alt: 'Ảnh gốc' })), h('span', { class: 'im ' + (j?.status === 'running' ? 'run' : '') }, out ? h('img', { src: file(out), alt: 'Ảnh đã đồng bộ' }) : j?.status === 'running' ? 'Đang chạy' : j?.status === 'failed' ? 'Bị lỗi' : 'Chưa chạy'),
-        h('div', { class: 'row' }, out && h('a', { class: 'btn', href: file(out) + '?dl' }, 'Tải về'), j?.status === 'failed' && h('button', { class: 'btn', onclick: () => showFail(j) }, 'Xem lý do'), j?.status !== 'running' && m.hero && h('button', { class: 'btn', onclick: act('Đang gửi…', () => runSync([a])) }, j ? 'Chạy lại' : 'Chạy ảnh này')));
+        h('div', { class: 'row' }, out && h('a', { class: 'btn', href: file(out) + '?dl' }, 'Tải về'), j?.status === 'waiting' && h('button', { class: 'btn go', onclick: () => flowSheet(j) }, 'Mở các bước Flow'), j?.status === 'failed' && h('button', { class: 'btn', onclick: () => showFail(j) }, 'Xem lý do'), j?.status !== 'running' && m.hero && h('button', { class: 'btn', onclick: act('Đang gửi…', () => runSync([a])) }, j ? 'Chạy lại' : 'Chạy ảnh này')));
     }))));
 }
 async function runSync(list) {
@@ -539,7 +599,7 @@ async function runSync(list) {
 function drawSync() {
   const m = S.modes.sync, v = IMAGE_MODELS[m.model];
   if (v.price[m.resolution] === undefined) m.resolution = '1K';
-  const todo = m.images.filter((a) => !['done', 'running'].includes(syncJob(m, a)?.status)), cost = todo.length * v.price[m.resolution];
+  const todo = m.images.filter((a) => !['done', 'running', 'waiting'].includes(syncJob(m, a)?.status)), cost = todo.length * v.price[m.resolution];
   drawSyncMain();
   panel.replaceChildren(h('div', { class: 'scroll' },
     roll('Ảnh chuẩn', true, imageSlot('', m.hero ? [m.hero] : [], 1, (l) => { m.hero = l[0] || null; drawSync(); })),
@@ -790,8 +850,9 @@ async function runTests() {
 
 // ---------- Điều phối ----------
 function draw() {
-  document.body.classList.toggle('wide', !S.pid || ['library', 'members', 'keys'].includes(S.tab));
+  document.body.classList.toggle('wide', !S.pid || ['library', 'members', 'keys', 'flow'].includes(S.tab));
   if (S.tab === 'members') return drawMembers();
+  if (S.tab === 'flow') return drawFlow();
   if (S.tab === 'keys') return drawKeys();
   if (!S.pid) return main.replaceChildren(h('div', { class: 'page', style: 'place-content:center' }, h('h1', {}, 'Tạo dự án đầu tiên'), h('p', { class: 'note' }, 'Mỗi dự án có ảnh, video và kịch bản riêng. Cả team cùng xem và làm chung.'), h('div', {}, h('button', { class: 'btn go', onclick: act('', newProject) }, 'Dự án mới'))));
   if (S.tab === 'library') return drawLibrary();

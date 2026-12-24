@@ -21,6 +21,11 @@ export const IMAGE_MODELS = {
     name: 'FLUX.2 klein 4B', note: 'Nhanh, đủ khoảng 60 ảnh 1K mỗi ngày', provider: 'cf', free: true, maxInputs: 4,
     endpoint: '@cf/black-forest-labs/flux-2-klein-4b', units: klein4, price: { '1K': 0, '2K': 0 },
   },
+  // Google Flow không có API. App chuẩn bị ảnh và prompt, người dùng tạo trong Flow rồi đưa ảnh về.
+  flow: {
+    name: 'Nano Banana 3 trong Google Flow', note: 'Dùng Gmail của bạn, không cần khóa. Tạo ảnh trong Flow rồi đưa về đây', provider: 'hand', free: true,
+    price: { '1K': 0, '2K': 0 },
+  },
   klein9: {
     name: 'FLUX.2 klein 9B', note: 'Đẹp hơn bản 4B, chỉ khoảng 6 ảnh 1K mỗi ngày', provider: 'cf', free: true, maxInputs: 4,
     endpoint: '@cf/black-forest-labs/flux-2-klein-9b', units: klein9, price: { '1K': 0, '2K': 0 },
