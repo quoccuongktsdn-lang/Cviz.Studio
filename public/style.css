@@ -134,7 +134,8 @@ dialog .grid{max-height:60vh;overflow:auto;margin-top:12px}
   #rail h2{display:none}
   #rail button{border-left:0;border-bottom:3px solid transparent;min-height:44px;padding:8px 12px}
   #rail button[aria-current]{border-bottom-color:var(--hot)}
-  .vp{height:56vh;min-height:300px;flex:none}
+  .vp{height:min(56vh,95vw);min-height:300px;flex:none}
+  #toasts{bottom:auto;top:76px}
   .page{padding:16px}
   .scene{grid-template-columns:1fr}
   .foot{position:sticky;bottom:0;background:var(--panel)}

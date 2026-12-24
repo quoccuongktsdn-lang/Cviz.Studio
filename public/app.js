@@ -54,7 +54,7 @@ async function api(method, path, body, raw) {
   if (!r.ok) throw new Error(d.error || 'Có lỗi xảy ra.');
   return d;
 }
-function toast(msg, bad) { const e = h('div', { class: bad ? 'bad' : '' }, msg); $('#toasts').append(e); setTimeout(() => e.remove(), bad ? 9000 : 4000); }
+function toast(msg, bad) { const e = h('div', { class: bad ? 'bad' : '' }, msg, /đăng nhập đã hết/.test(msg) && h('button', { class: 'btn', style: 'margin-top:8px;display:flex', onclick: () => location.reload() }, 'Đăng nhập lại')); $('#toasts').append(e); setTimeout(() => e.remove(), bad ? 9000 : 4000); }
 // Chạy một việc từ nút bấm: khóa nút, đổi nhãn, báo lỗi.
 const act = (label, fn) => async (ev) => {
   const b = ev.currentTarget, old = b.textContent;
@@ -163,11 +163,16 @@ function imageSlot(label, list, max, change, numbered) {
       h('button', { class: 'btn', onclick: act('', async () => { const got = await pickFromLibrary(max - list.length); if (got.length) change([...list, ...got]); }) }, 'Từ thư viện')));
 }
 
+// Trình duyệt báo cài được thì hiện nút Cài app.
+let installer = null;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installer = e; if (S.me) drawTop(); });
+addEventListener('appinstalled', () => { installer = null; if (S.me) drawTop(); });
 function drawTop() {
   top.replaceChildren(...[
     h('b', {}, 'Cviz Render'),
     S.projects.length > 0 && select(S.projects.map((p) => [p.id, p.name]), S.pid, openProject),
     S.projects.length > 0 && h('button', { class: 'btn', onclick: act('', newProject) }, 'Dự án mới'),
+    installer && h('button', { class: 'btn go', onclick: async () => { const p = installer; installer = null; await p.prompt(); drawTop(); } }, 'Cài app'),
     h('span', { class: 'grow' }),
     h('span', { class: 'spend', title: 'Chi phí của cả team trong tháng này' }, h('meter', { min: 0, max: Math.max(S.me.budget, 0.01), value: Math.min(S.me.spent, S.me.budget), high: S.me.budget * 0.8, 'aria-label': 'Ngân sách đã dùng' }), `${usd(S.me.spent)} / ${usd(S.me.budget)}`),
     h('span', { class: 'who', title: S.me.email }, S.me.email)].filter(Boolean));
@@ -245,6 +250,8 @@ function drawView() {
   main.replaceChildren(vp, tools, strip);
 }
 const pic = (id, kind) => (kind === 'video' ? h('video', { src: file(id) + '#t=0.1', preload: 'metadata', muted: true }) : kind === 'model' ? 'Mô hình 3D' : h('img', { src: file(id), alt: '', loading: 'lazy' }));
+// Màn hình hẹp: sau khi bấm chạy thì cuộn lên khung ảnh để thấy kết quả.
+const showView = () => { if (matchMedia('(max-width:1000px)').matches) scrollTo({ top: Math.max(0, main.offsetTop - rail.offsetHeight), behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); };
 const keepScroll = (fn) => { const x = $('.strip')?.scrollLeft; fn(); const s = $('.strip'); if (s) s.scrollLeft = x; };
 const showFail = (j) => ask('Tác vụ bị lỗi', h('div', {}, h('p', {}, j.error), h('p', { class: 'note', style: 'margin-top:8px' }, 'Tác vụ lỗi không tính vào ngân sách trong app.')), 'Xóa khỏi danh sách').then((ok) => ok && removeJob(j, true));
 async function removeJob(j, sure) {
@@ -321,7 +328,7 @@ function drawImagePanel() {
     if (ms.some((k) => IMAGE_MODELS[k].provider === 'cf')) await smallCopies(inputs, 's');
     const rs = await Promise.allSettled(runs().flatMap((r) => ms.map((model) => api('POST', 'jobs', { project: S.pid, kind: 'image', mode: tab, model, inputs, params: { prompt: m.prompt + r.line, resolution: m.resolution, count: m.count, aspect: cut ? 'auto' : m.aspect, label: r.label, region: cut?.region, grid: tab === 'story' ? +m.opts.grid : undefined, seed: m.seed ?? undefined, ui: packImage(m, r.key) } }))));
     rs.forEach((r) => (r.status === 'fulfilled' ? S.jobs.unshift(r.value) : toast(r.reason.message, true)));
-    await refreshMe(); if (S.tab === tab) drawView();
+    await refreshMe(); if (S.tab === tab) { drawView(); showView(); }
   }) }, 'Render');
   const foot = () => {
     est.textContent = money(total());
@@ -418,7 +425,7 @@ function drawVideoPanel() {
         if (cost() > 0 && !(await confirmCost('Chạy video này?', cost(), `${v.name}, ${m.duration} giây, ${m.resolution}.`))) return;
         const j = await runVideo('video', { model: m.model, move: fx[2] ? (m.effect === 'day2night' && !m.end ? 'light' : 'still') : m.camera, inputs: [m.main.id, ...(m.end && !v.noEnd ? [m.end.id] : [])], params: { prompt: m.prompt, duration: m.duration, resolution: m.resolution, audio: m.audio, ui: { end: m.end?.id, camera: m.camera, effect: m.effect, notes: m.notes, dirty: m.dirty } } }, (p) => { btn.textContent = `Đang dựng ${Math.round(p * 100)}%`; });
         if (j.outputs[0]) m.sel = j.outputs[0];
-        await refreshMe(); if (S.tab === 'video') drawView();
+        await refreshMe(); if (S.tab === 'video') { drawView(); showView(); }
       }) }, 'Tạo video')));
   sync();
 }
@@ -503,7 +510,7 @@ function drawMeshPanel() {
       if (!(await ensureKey(v.provider))) return;
       if (cost > 0 && !(await confirmCost('Tạo mô hình 3D này?', cost, `${v.name}, độ chi tiết ${m.resolution}.`, 'Tạo mô hình'))) return;
       S.jobs.unshift(await api('POST', 'jobs', { project: S.pid, kind: 'model', mode: 'model3d', model: m.model, confirmed: true, inputs: [m.main.id], params: { resolution: m.resolution } }));
-      await refreshMe(); if (S.tab === 'model3d') { drawView(); drawMeshPanel(); }
+      await refreshMe(); if (S.tab === 'model3d') { drawView(); showView(); drawMeshPanel(); }
     }) }, 'Tạo mô hình 3D')));
 }
 

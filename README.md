@@ -71,3 +71,7 @@ Kho phải nối với Worker trong Workers Builds. Nên dùng cách này, vì `
 
 1. Cloudflare Zero Trust, Access, mở ứng dụng của app và thêm đúng email người đó vào policy.
 2. Trong app, mở **Thành viên** và thêm cùng email.
+
+## Cài lên điện thoại
+
+Mở địa chỉ app bằng Chrome trên Android, đăng nhập, bấm **Cài app** (hoặc menu ⋮, **Thêm vào màn hình chính**). Trên iPhone dùng Safari, nút Chia sẻ, **Thêm vào MH chính**. App cài kiểu này luôn dùng bản mới nhất, không cần cập nhật tay.
